@@ -1,6 +1,6 @@
-# Kimi K3.1 Pro isolated config template — copy to ~/.hermes/claude-k3-config/ and fill in.
+# Kimi K3.1 Pro isolated config template — copy to ~/.hermes/claude-code-fireworks/ and fill in.
 # This is the Claude Code config for Kimi K3.1 Pro sessions (routed via Fireworks).
-# The plugin sets CLAUDE_CONFIG_DIR=~/.hermes/claude-k3-config/ for the fireworks path.
+# The plugin sets CLAUDE_CONFIG_DIR=~/.hermes/claude-code-fireworks/ for the fireworks path.
 #
 # Mirror the user's real Claude Code settings + skills + plugins, with the
 # TF-gateway env vars removed (the plugin overrides ANTHROPIC_BASE_URL +
@@ -21,10 +21,10 @@
 }
 
 # CLAUDE.md — link the user's global CLAUDE.md (comment conventions, never-commit-to-main, etc.)
-# ln -sfn ~/.claude/CLAUDE.md ~/.hermes/claude-k3-config/CLAUDE.md
+# ln -sfn ~/.claude/CLAUDE.md ~/.hermes/claude-code-fireworks/CLAUDE.md
 
 # skills/ — link the user's Claude Code skills
-# ln -sfn ~/.claude/skills ~/.hermes/claude-k3-config/skills
+# ln -sfn ~/.claude/skills ~/.hermes/claude-code-fireworks/skills
 
 # plugins/ — link the user's Claude Code plugins
-# ln -sfn ~/.claude/plugins ~/.hermes/claude-k3-config/plugins
+# ln -sfn ~/.claude/plugins ~/.hermes/claude-code-fireworks/plugins

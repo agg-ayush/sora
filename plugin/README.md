@@ -9,7 +9,11 @@ sessions inside tmux. Requires `tmux` and `claude` on PATH.
 Params: `task_id` (required), `prompt` (required), `workdir` (required),
 `worktree` (optional — name of a git worktree+branch to create off `workdir`
 and run in instead; omit to run in `workdir` directly), `dangerous` (bool,
-default `true` — passes `--dangerously-skip-permissions`).
+default `true` — passes `--dangerously-skip-permissions`), `model_provider`
+(optional — `auto` probes the normal Claude login and falls back to Fireworks once
+on direct failure with no model pinned; `anthropic` and `fireworks` select one route
+with no fallback). Fireworks state lives in `~/.hermes/claude-code-fireworks`; a real
+legacy `claude-k3-config` is migrated without overwriting an existing target.
 
 Refuses if a tmux session named `task_id` already exists. Writes
 `prompt.md`/`status.md`/`meta.json` to

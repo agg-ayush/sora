@@ -386,8 +386,8 @@ class FingerprintTest(unittest.TestCase):
             """,
         )
         (sb.hermes / ".env").write_text("OTHER=SENTINEL-ENV\n")
-        (sb.hermes / "claude-k3-config").mkdir()
-        (sb.hermes / "claude-k3-config" / "settings.json").write_text('{"env": {"K": "SENTINEL-SET"}}')
+        (sb.hermes / "claude-code-fireworks").mkdir()
+        (sb.hermes / "claude-code-fireworks" / "settings.json").write_text('{"env": {"K": "SENTINEL-SET"}}')
         (sb.home / ".claude.json").write_text('{"mcpServers": {"y": {"env": {"K": "SENTINEL-CJ"}}}}')
         (sb.claude / "settings.json").write_text('{"env": {"K": "SENTINEL-SET"}}')
         fp, text = _audit_json(sb)
@@ -435,7 +435,7 @@ class FingerprintTest(unittest.TestCase):
         legacy_config = sb.hermes / "claude-seatbelt-config"
         legacy_config.mkdir()
         (legacy_config / "settings.json").write_text(json.dumps({"enabledPlugins": {"legacy@m": True}}))
-        k3_config = sb.hermes / "claude-k3-config"
+        k3_config = sb.hermes / "claude-code-fireworks"
         k3_config.mkdir()
         (k3_config / "settings.json").write_text(json.dumps({"enabledPlugins": {"k3@m": True}}))
         sb.stub("hermes", "echo 'hermes 9.9.9'")
@@ -451,10 +451,18 @@ class FingerprintTest(unittest.TestCase):
         self.assertEqual(fp["cron_jobs"], ["j1", "j2"])
         self.assertEqual(fp["claude_plugins"], ["local@m", "on@m"])
         self.assertEqual(fp["claude_plugins_legacy_config"], ["legacy@m"])
-        self.assertEqual(fp["claude_plugins_k3_config"], ["k3@m"])
+        self.assertEqual(fp["claude_plugins_fireworks_config"], ["k3@m"])
         self.assertEqual(fp["versions"]["hermes"], "hermes 9.9.9")
         self.assertIsNone(fp["versions"]["claude"])
         self.assertTrue(any("claude" in w for w in fp["warnings"]))
+
+    def test_fingerprint_reads_an_unmigrated_legacy_fireworks_config(self):
+        sb = Sandbox(self)
+        legacy = sb.hermes / "claude-k3-config"
+        legacy.mkdir()
+        (legacy / "settings.json").write_text(json.dumps({"enabledPlugins": {"old@m": True}}))
+        fp, _ = _audit_json(sb)
+        self.assertEqual(fp["claude_plugins_fireworks_config"], ["old@m"])
 
     def test_audit_text_prints_fingerprint_fields(self):
         sb = Sandbox(self)
@@ -483,7 +491,7 @@ class FingerprintTest(unittest.TestCase):
         legacy_config = sb.hermes / "claude-seatbelt-config"
         legacy_config.mkdir()
         (legacy_config / "settings.json").write_text('{"enabledPlugins": {"legacy-plugin@m": true}}')
-        k3_config = sb.hermes / "claude-k3-config"
+        k3_config = sb.hermes / "claude-code-fireworks"
         k3_config.mkdir()
         (k3_config / "settings.json").write_text('{"enabledPlugins": {"k3-plugin@m": true}}')
         (sb.home / ".claude.json").write_text('{"mcpServers": {"cj-one": {"env": {"K": "SENTINEL-CJ"}}}}')
@@ -586,7 +594,7 @@ def _fp(**over):
         "hermes_plugins": {"enabled": [], "disabled": [], "installed": []},
         "claude_plugins": [],
         "claude_plugins_legacy_config": [],
-        "claude_plugins_k3_config": [],
+        "claude_plugins_fireworks_config": [],
         "claude_mcp_servers": [],
         "mcp_servers": [],
         "model_aliases": [],
@@ -693,6 +701,13 @@ class CompareTest(unittest.TestCase):
         self.assertIn("claude_plugins_legacy_config", out)
         self.assertIn("legacy@m", out)
         self.assertIn("new@m", out)
+
+    def test_compare_reads_legacy_k3_plugin_field(self):
+        old = _fp()
+        del old["claude_plugins_fireworks_config"]
+        old["claude_plugins_k3_config"] = ["legacy@m"]
+        current = _fp(claude_plugins_fireworks_config=["legacy@m"])
+        self.assertEqual(self._compare(old, current)[0], 0)
 
     def test_compare_null_set_is_unknown_and_bad_input_exits_2(self):
         code, out, _ = self._compare(_fp(mcp_servers=None), _fp(mcp_servers=["a"]))
@@ -1445,7 +1460,7 @@ class RewriteUnitTest(unittest.TestCase):
 
     def test_restore_skip_covers_isolated_config_symlinks(self):
         manifest = self.sb.mod.load_manifest(_MANIFEST)
-        for base in ("claude-seatbelt-config", "claude-k3-config"):
+        for base in ("claude-seatbelt-config", "claude-code-fireworks", "claude-k3-config"):
             for path in ("skills", "skills/nested", "plugins", "plugins/nested", "CLAUDE.md"):
                 with self.subTest(path=f"{base}/{path}"):
                     self.assertIsNotNone(self.sb.mod.find_restore_skip(manifest, "hermes", f"{base}/{path}"))

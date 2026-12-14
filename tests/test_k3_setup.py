@@ -27,7 +27,7 @@ class K3SetupTest(unittest.TestCase):
         claude.write_text("#!/bin/sh\nexit 0\n")
         claude.chmod(0o755)
         self.env = {**os.environ, "HERMES_HOME": str(self.hermes), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
-        self.k3 = self.hermes / "claude-k3-config"
+        self.k3 = self.hermes / "claude-code-fireworks"
 
     def run_setup(self):
         return subprocess.run(["bash", str(SCRIPT)], env=self.env, capture_output=True, text=True, timeout=30)

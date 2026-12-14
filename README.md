@@ -18,7 +18,7 @@ hosts/      per-host profiles (mac, sora, wsl): host-only scripts, systemd/launc
 
 ## Install / Sync (Mac or Ubuntu EC2 `sora`)
 
-Run the idempotent setup script (`devbox/setup-hermes.sh`) — it installs sidelined tools (`ruff`, `oxlint`, `smem`), wires the `claude-orchestrate` and `synapse-mem` plugins, syncs all tier skills, scripts, and agent-hooks (`subagent-ledger.py`, `aws-token-refresh.sh`, `t3-stop-gate.py`), links `~/.hermes/claude-k3-config` (`CLAUDE.md`, `skills/`, `plugins/`) to `~/.claude` with all plugins enabled, patches `pr-review-toolkit`, and sets global gitignore (`.serena/`, `.ui-flow/`):
+Run the idempotent setup script (`devbox/setup-hermes.sh`) — it installs sidelined tools (`ruff`, `oxlint`, `smem`), wires the `claude-orchestrate` and `synapse-mem` plugins, syncs all tier skills, scripts, and agent-hooks (`subagent-ledger.py`, `aws-token-refresh.sh`, `t3-stop-gate.py`), links `~/.hermes/claude-code-fireworks` (`CLAUDE.md`, `skills/`, `plugins/`) to `~/.claude` with all plugins enabled, patches `pr-review-toolkit`, and sets global gitignore (`.serena/`, `.ui-flow/`):
 
 ```bash
 git clone https://github.com/agg-ayush/sora.git ~/hermes-setup
@@ -30,8 +30,18 @@ What `devbox/setup-hermes.sh` sets up:
 2. **Hermes plugins & memory:** Symlinks `~/hermes-setup/plugin` → `~/.hermes/plugins/claude-orchestrate` and activates `synapse-mem` (`memory.provider: synapse-mem`).
 3. **Hermes skills:** Symlinks `tier1-suborchestration`, `tier2-orchestration`, and the Claude Code `ui-flow` skill; copies `skills/devops/aws-devfactory-operations`.
 4. **Scripts & hooks:** Copies repo scripts into `~/.hermes/scripts/` (matching host variant `aws-creds-refresh.sh` on Mac vs `aws-creds-refresh-linux.sh` on Linux so `watchdog.py` sees zero script drift) and hooks into `~/.hermes/agent-hooks/`.
-5. **Claude Code setup:** Links `~/.hermes/claude-k3-config/{CLAUDE.md,skills,plugins}` → `~/.claude/`, enables installed plugins in the isolated Fireworks `settings.json`, and copies the `state-transition-reviewer` specialist into `pr-review-toolkit`.
+5. **Claude Code setup:** Links `~/.hermes/claude-code-fireworks/{CLAUDE.md,skills,plugins}` → `~/.claude/`, enables installed plugins in the isolated Fireworks `settings.json`, and copies the `state-transition-reviewer` specialist into `pr-review-toolkit`. A real legacy `~/.hermes/claude-k3-config` is moved into place and left as a relative link; if both real directories exist, setup stops without changing either.
 6. **Global gitignore:** Adds `.serena/`, `.ui-flow/`, and `**/.claude/settings.local.json`.
+
+### Claude executor routes
+
+| `model_provider` | Route | Config | Credential |
+|---|---|---|---|
+| omitted / `auto` | Probe direct Claude first; on failure with no model pinned, fall back once to Fireworks | normal `~/.claude`, then isolated Fireworks | existing Claude Code login, then `FIREWORKS_API_KEY` |
+| `anthropic` | Direct Claude only; never falls back | normal `~/.claude` (`CLAUDE_CONFIG_DIR` unset) | existing Claude Code login |
+| `fireworks` | Kimi K3.1 Pro only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
+
+The probe uses a separate trivial `PONG` request, never the task prompt. A failure after the real session launch does not switch providers.
 
 ## Install on Windows (WSL2)
 
