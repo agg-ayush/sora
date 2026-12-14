@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_PATH = ROOT / "plugin" / "__init__.py"
 SPEC = importlib.util.spec_from_file_location("claude_orchestrate_direct_first", PLUGIN_PATH)
@@ -158,6 +157,7 @@ class FireworksMigrationTest(unittest.TestCase):
     def run_setup(self):
         return subprocess.run(
             ["bash", str(ROOT / "scripts" / "setup-claude-k3.sh")],
+            check=False,
             env=self.env,
             capture_output=True,
             text=True,

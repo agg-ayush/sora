@@ -888,7 +888,7 @@ def _start_session(args: dict) -> dict:
     if executor not in {"claude", "codex"}:
         return {"ok": False, "error": f"invalid executor: {executor!r} (must be 'claude' or 'codex')"}
     if model_provider not in {"truefoundry", *CLAUDE_PROVIDERS}:
-        return {"ok": False, "error": "invalid model_provider: {!r} (must be 'auto', 'anthropic', 'fireworks' or 'truefoundry')".format(model_provider)}
+        return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (must be 'auto', 'anthropic', 'fireworks' or 'truefoundry')"}
     if executor == "codex" and model_provider in CLAUDE_PROVIDERS:
         return {"ok": False, "error": f"model_provider={model_provider} is not supported for executor=codex"}
     if executor == "claude" and model_provider == "fireworks" and model not in {None, "k3p1", FIREWORKS_MODEL}:
