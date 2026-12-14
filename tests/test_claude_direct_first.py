@@ -26,12 +26,13 @@ class DirectFirstRoutingTest(unittest.TestCase):
         self.workdir.mkdir()
         self.captured = []
         self.probe_returncode = 0
+        self.probe_is_error = False
         self.fail_launch = False
 
     def _fake_run(self, cmd, timeout=None):
         self.captured.append(cmd)
         if self._is_probe(cmd):
-            stdout = json.dumps({"type": "result", "is_error": False, "result": "PONG"})
+            stdout = json.dumps({"type": "result", "is_error": self.probe_is_error, "result": "PONG"})
             return subprocess.CompletedProcess(cmd, self.probe_returncode, stdout, "direct unavailable")
         if self._is_launch(cmd) and self.fail_launch:
             return subprocess.CompletedProcess(cmd, 1, "", "launch failed")
@@ -103,6 +104,22 @@ class DirectFirstRoutingTest(unittest.TestCase):
         self.assertEqual(self._launch_cmds(), [])
         self.assertFalse((self.artifact_dir / "claude-code-fireworks").exists())
 
+    def test_zero_exit_error_probe_falls_back_to_fireworks(self):
+        self.probe_is_error = True
+        result = self._start()
+        self.assertTrue(result.get("ok"), result)
+        meta = json.loads((self.artifact_dir / "meta.json").read_text())
+        self.assertEqual(meta["model_provider"], "fireworks")
+        self.assertTrue(meta["route_fallback"])
+        self.assertEqual(len(self._launch_cmds()), 1)
+
+    def test_zero_exit_error_probe_explicit_anthropic_does_not_launch(self):
+        self.probe_is_error = True
+        result = self._start(model_provider="anthropic", env={"FIREWORKS_API_KEY": ""})
+        self.assertFalse(result.get("ok"), result)
+        self.assertIn("unsuccessful probe", result.get("error", ""))
+        self.assertEqual(self._launch_cmds(), [])
+
     def test_explicit_fireworks_never_probes_or_switches(self):
         self.fail_launch = True
         result = self._start(model_provider="fireworks")
@@ -122,6 +139,12 @@ class DirectFirstRoutingTest(unittest.TestCase):
         self.assertTrue(legacy.is_symlink())
         self.assertEqual(os.readlink(legacy), "claude-code-fireworks")
         self.assertEqual(json.loads((target / ".claude.json").read_text())["keep"], True)
+        second = self._start(model_provider="fireworks")
+        self.assertTrue(second.get("ok"), second)
+        self.assertTrue(legacy.is_symlink())
+        self.assertEqual(os.readlink(legacy), "claude-code-fireworks")
+        self.assertEqual(json.loads((target / ".claude.json").read_text())["keep"], True)
+        self.assertEqual(len(self._launch_cmds()), 2)
 
     def test_fireworks_launch_refuses_two_real_configs(self):
         legacy = self.artifact_dir / "claude-k3-config"

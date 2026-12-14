@@ -57,10 +57,21 @@ for line in sys.stdin:
     elif method == "session/new":
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": "devin-cloud-1" if cloud else "devin-local-1"}})
     elif method == "session/load":
+        if os.environ.get("FAKE_ACP_REPLAY_HISTORY"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": message["params"]["sessionId"],
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "PONG"}},
+            }})
         send({"jsonrpc": "2.0", "id": msg_id, "result": None})
     elif method == "session/prompt":
         pending.append(msg_id)
         text = message["params"]["prompt"][0]["text"]
+        if "CRASH" in text:
+            os._exit(23)
+        if "PROMPT_ERROR" in text:
+            pending.remove(msg_id)
+            send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32001, "message": "prompt rejected by test"}})
+            continue
         if "HANG" in text:
             continue
         if "PONG" in text:
@@ -83,6 +94,8 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}})
         pending.remove(msg_id)
     elif method == "session/cancel":
+        if os.environ.get("FAKE_ACP_CANCEL_DELAY"):
+            time.sleep(float(os.environ["FAKE_ACP_CANCEL_DELAY"]))
         for pending_id in pending:
             send({"jsonrpc": "2.0", "id": pending_id, "result": {"stopReason": "cancelled"}})
         pending.clear()
@@ -192,6 +205,23 @@ class DevinACPTest(unittest.TestCase):
         cancels = [entry for entry in self.log_entries("request") if entry.get("method") == "session/cancel"]
         self.assertEqual(len(cancels), 1)
 
+    def test_steer_is_rejected_while_stop_is_settling(self):
+        task_id = self.start(prompt="HANG until cancelled")
+        deadline = time.monotonic() + 2
+        while self.call("status", task_id=task_id).get("state") != "working" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with patch.dict(os.environ, {"FAKE_ACP_CANCEL_DELAY": "0.3"}):
+            stopping = self.call("stop", task_id=task_id, timeout=0.05)
+            self.assertTrue(stopping.get("timed_out"), stopping)
+            steered = self.call("steer", task_id=task_id, message="STEER during stop")
+            self.assertFalse(steered.get("ok"), steered)
+            self.assertIn("stop", steered.get("error", ""))
+            stopped = self.call("stop", task_id=task_id, timeout=3)
+        self.assertEqual(stopped.get("state"), "stopped", stopped)
+        self.assertEqual(stopped.get("pending_prompts"), 0, stopped)
+        prompts = [entry for entry in self.log_entries("request") if entry.get("method") == "session/prompt"]
+        self.assertEqual(len(prompts), 1)
+
     def test_stop_during_session_creation_cancels_after_id_is_assigned(self):
         with patch.dict(os.environ, {"FAKE_ACP_INIT_DELAY": "0.2"}):
             task_id = self.start(prompt="HANG until cancelled")
@@ -206,15 +236,23 @@ class DevinACPTest(unittest.TestCase):
         worker = devin_orchestrate._WORKERS[task_id]
         worker.process.terminate()
         worker.thread.join(timeout=2)
-        steered = self.call("steer", task_id=task_id, message="STEER after recovery")
-        self.assertTrue(steered.get("ok"), steered)
-        self.assertEqual(self.call("wait", task_id=task_id, timeout=3)["state"], "idle")
+        with patch.dict(os.environ, {"FAKE_ACP_REPLAY_HISTORY": "1"}):
+            steered = self.call("steer", task_id=task_id, message="STEER after recovery")
+            self.assertTrue(steered.get("ok"), steered)
+            self.assertEqual(self.call("wait", task_id=task_id, timeout=3)["state"], "idle")
         requests = self.log_entries("request")
         self.assertTrue(any(entry.get("method") == "session/load" and entry["params"]["sessionId"] == "devin-local-1" for entry in requests))
         self.assertEqual(len([entry for entry in requests if entry.get("method") == "session/new"]), 1)
         prompts = [entry for entry in requests if entry.get("method") == "session/prompt"]
         self.assertEqual(len(prompts), 2)
         self.assertEqual(self.call("result", task_id=task_id)["text"], "PONGSTEERED")
+        chunks = [
+            event["params"]["update"]["content"]["text"]
+            for event in devin_orchestrate._events(task_id)
+            if event.get("method") == "session/update"
+            and event["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
+        ]
+        self.assertEqual(chunks, ["PO", "NG", "STEERED"])
 
     def test_wait_recovers_dead_session_without_prompt_replay(self):
         task_id = self.start()
@@ -227,6 +265,20 @@ class DevinACPTest(unittest.TestCase):
         requests = self.log_entries("request")
         self.assertEqual(len([entry for entry in requests if entry.get("method") == "session/load"]), 1)
         self.assertEqual(len([entry for entry in requests if entry.get("method") == "session/prompt"]), 1)
+
+    def test_active_prompt_is_interrupted_on_recovery(self):
+        task_id = self.start(prompt="CRASH during prompt")
+        recovered = self.call("wait", task_id=task_id, timeout=3)
+        self.assertTrue(recovered.get("done"), recovered)
+        self.assertEqual(recovered.get("state"), "idle", recovered)
+        self.assertEqual(recovered.get("pending_prompts"), 0, recovered)
+        completions = [
+            event for event in devin_orchestrate._events(task_id)
+            if event.get("method") == "orchestration/prompt_complete"
+        ]
+        self.assertEqual(len(completions), 1)
+        self.assertEqual(completions[0]["params"]["status"], "interrupted")
+        self.assertEqual(completions[0]["params"]["stop_reason"], "supervisor_restarted")
 
     def test_explicit_cloud_selection(self):
         task_id = self.start(cloud=True)
@@ -249,6 +301,25 @@ class DevinACPTest(unittest.TestCase):
             result = self.call("wait", task_id=task_id, timeout=3)
             self.assertEqual(result.get("state"), "error", result)
             self.assertIn("devin auth login", result.get("error", ""))
+
+    def test_prompt_error_is_terminal_and_preserved_by_wait(self):
+        task_id = self.start(prompt="PROMPT_ERROR")
+        result = self.call("wait", task_id=task_id, timeout=3)
+        self.assertFalse(result.get("ok"), result)
+        self.assertEqual(result.get("state"), "error", result)
+        self.assertIn("session/prompt failed (-32001): prompt rejected by test", result.get("error", ""))
+        requests = self.log_entries("request")
+        self.assertEqual(len([entry for entry in requests if entry.get("method") == "session/load"]), 0)
+
+
+class DevinInstallationContractTest(unittest.TestCase):
+    def test_fresh_configs_enable_devin_plugin(self):
+        import yaml
+
+        for relative in ("config/config.yaml.template", "hosts/sora/config-overrides.yaml"):
+            with self.subTest(config=relative):
+                config = yaml.safe_load((ROOT / relative).read_text())
+                self.assertIn("devin-orchestrate", config["plugins"]["enabled"])
 
 
 class DevinSkillContractTest(unittest.TestCase):

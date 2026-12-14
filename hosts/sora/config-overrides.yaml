@@ -26,6 +26,7 @@ plugins:
   - homeassistant
   enabled:
   - claude-orchestrate
+  - devin-orchestrate
   - disk-cleanup
   - hermes-session-reset-policy
   - image_gen/openai

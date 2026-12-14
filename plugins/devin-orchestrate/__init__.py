@@ -144,6 +144,7 @@ def _snapshot(task_id: str, tail: int = 50) -> dict:
         "sandbox": bool(meta.get("sandbox")),
         "worker_alive": alive,
         "recoverable": bool(meta.get("session_id") and not alive),
+        "recovery_allowed": bool(state.get("recovery_allowed")),
         "pending_prompts": _outstanding_prompts(task_id),
         "error": state.get("error"),
         "events": events[-max(0, tail):],
@@ -179,6 +180,10 @@ class _ACPError(RuntimeError):
     pass
 
 
+class _ACPOperationError(_ACPError):
+    pass
+
+
 class _Worker:
     def __init__(self, task_id: str, meta: dict, recovered: bool):
         self.task_id = task_id
@@ -210,7 +215,7 @@ class _Worker:
             self.lock_file = None
             return False
 
-    def _set_state(self, state: str, error: str | None = None) -> None:
+    def _set_state(self, state: str, error: str | None = None, recovery_allowed: bool = False) -> None:
         current = _state(self.task_id)
         current.update({
             "state": state,
@@ -219,6 +224,7 @@ class _Worker:
             "worker_pid": os.getpid(),
             "updated_at": _now(),
             "error": error,
+            "recovery_allowed": recovery_allowed,
         })
         _write_json(self.artifact / "state.json", current)
         (self.artifact / "status.md").write_text(state + "\n", encoding="utf-8")
@@ -304,7 +310,7 @@ class _Worker:
             if message.get("id") == request_id:
                 if "error" in message:
                     error = message["error"]
-                    raise _ACPError(f"{method} failed ({error.get('code')}): {error.get('message')}")
+                    raise _ACPOperationError(f"{method} failed ({error.get('code')}): {error.get('message')}")
                 return message.get("result")
             self._handle_message(message)
         raise _ACPError(f"{method} timed out after {int(timeout)}s")
@@ -423,15 +429,21 @@ class _Worker:
         if not self.failed:
             self._set_state("stopped")
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, recovery_allowed: bool = False) -> None:
         self.failed = True
-        self._set_state("error", f"{message}. Check `devin auth status`; run `devin auth login` if authentication is required")
+        self._set_state(
+            "error",
+            f"{message}. Check `devin auth status`; run `devin auth login` if authentication is required",
+            recovery_allowed=recovery_allowed,
+        )
 
     def _run_safe(self) -> None:
         try:
             self._run()
-        except Exception as exc:  # noqa: BLE001
+        except _ACPOperationError as exc:
             self._fail(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(str(exc), recovery_allowed=True)
         finally:
             try:
                 self._close()
@@ -532,7 +544,8 @@ def _wait(args: dict) -> dict:
     while True:
         snapshot = _snapshot(task_id)
         state = snapshot["state"]
-        if state == "error" and not snapshot["worker_alive"] and _meta(task_id).get("session_id") and not recovery_attempted:
+        if (state == "error" and snapshot["recovery_allowed"] and not snapshot["worker_alive"]
+                and _meta(task_id).get("session_id") and not recovery_attempted):
             recovery_attempted = True
             _ensure_worker(task_id)
             continue
@@ -555,8 +568,11 @@ def _steer(args: dict) -> dict:
         return {"ok": False, "error": f"unknown Devin task '{task_id}'"}
     if not message:
         return {"ok": False, "error": "message is required"}
-    if _state(task_id).get("state") == "stopped":
+    state = _state(task_id).get("state")
+    if state == "stopped":
         return {"ok": False, "error": f"Devin task '{task_id}' is stopped"}
+    if state == "stopping" or any(command.get("type") == "stop" for command in _commands(task_id)):
+        return {"ok": False, "error": f"Devin task '{task_id}' is stopping; steer is not accepted"}
     ok, error = _ensure_worker(task_id)
     if not ok:
         return {"ok": False, "error": error}
