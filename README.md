@@ -7,8 +7,8 @@ and config templates for the multi-tier autonomous coding pipeline.
 
 ```
 plugin/     claude-orchestrate plugin (pure tmux session manager)
-plugins/    pr-review-toolkit patches (state-transition-reviewer specialist)
-skills/     tier1-suborchestration + tier2-orchestration skills
+plugins/    devin-orchestrate ACP plugin + pr-review-toolkit patches
+skills/     tier1-suborchestration + tier2-orchestration + devin-orchestration skills
 scripts/    orphan-reaper.py (self-healing watchdog) + hermes-hygiene.py (weekly storage/health) + error-journal.py (failure capture) + watch_ci_main.py (CI watcher) + deny-guard.sh (T3 hook) + subagent-ledger-hook.py (subagent_stop hook → delegation ledger) + aws-token-refresh-hook.sh (post_tool_call hook → auto saml2aws refresh) + hermes-state.py (host-state audit, compare, export, restore)
 docs/       hermes-tiers-reference.md (canonical architecture) + audit.md
 config/     config.yaml.template (current routing, regenerated from the live Mac config), env.template, zshrc-snippet.sh, watchdog launchd/systemd units, state-manifest.yaml (classification of host state for hermes-state.py) (NO secrets)
@@ -42,6 +42,10 @@ What `devbox/setup-hermes.sh` sets up:
 | `fireworks` | Kimi K3.1 Pro only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
 
 The probe uses a separate trivial `PONG` request, never the task prompt. A failure after the real session launch does not switch providers.
+
+## Devin ACP orchestration
+
+`plugins/devin-orchestrate` registers `devin_orchestrate` with `start`, `status`/`poll`, `wait`, `steer`, `result`, and `stop`. It uses structured ACP events and `session/load` recovery, supports local and explicit `cloud=true` sessions, and treats sandbox as an opt-in. See `plugins/devin-orchestrate/README.md` for setup, state, and recovery details and `skills/devin-orchestration/SKILL.md` for operator calls.
 
 ## Install on Windows (WSL2)
 

@@ -164,8 +164,11 @@ fi
 
 # 3. Hermes plugin + skills
 log "wiring claude-orchestrate plugin and tier skills"
-rm -rf "$HERMES_HOME/plugins/claude-orchestrate"
+rm -rf "$HERMES_HOME/plugins/claude-orchestrate" "$HERMES_HOME/plugins/devin-orchestrate"
 ln -sfn "$REPO_DIR/plugin" "$HERMES_HOME/plugins/claude-orchestrate"
+ln -sfn "$REPO_DIR/plugins/devin-orchestrate" "$HERMES_HOME/plugins/devin-orchestrate"
+rm -rf "$HERMES_HOME/skills/devin-orchestration"
+ln -sfn "$REPO_DIR/skills/devin-orchestration" "$HERMES_HOME/skills/devin-orchestration"
 for s in tier1-suborchestration tier2-orchestration; do
   rm -rf "$HERMES_HOME/skills/autonomous-ai-agents/$s" "$HERMES_HOME/skills/$s"
   ln -sfn "$REPO_DIR/skills/$s" "$HERMES_HOME/skills/autonomous-ai-agents/$s"
