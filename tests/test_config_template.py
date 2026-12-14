@@ -71,27 +71,42 @@ class ConfigTemplateTest(unittest.TestCase):
         self.assertIn(f"CLAUDE_CONFIG_DIR=$K3_DIR", script)
         self.assertNotIn("ANTHROPIC_MODEL=accounts/fireworks/models/kimi-k3\n", script)
 
+    def test_generic_routing_has_no_company_providers(self):
+        c = self.cfg
+        model = "accounts/fireworks/models/kimi-k3p1-pro"
+        self.assertEqual(set(c["providers"]), {"fireworks"})
+        self.assertEqual(
+            (c["model"]["provider"], c["model"]["default"], c["model"]["base_url"]),
+            ("fireworks", model, "https://api.fireworks.ai/inference/v1"),
+        )
+        self.assertEqual(c["fallback_providers"], [])
+        self.assertEqual(c["auxiliary"]["vision"]["fallback_chain"], [])
+        self.assertEqual(c["auxiliary"]["background_review"]["fallback_chain"], [])
+        self.assertNotIn("aws-token-refresh", _TEMPLATE)
+        for text in (_TEMPLATE, _ENV):
+            self.assertNotRegex(text, re.compile(r"truefoundry|ticoons|ti-hiring|TFY_API_KEY", re.I))
+
     def test_current_routing(self):
         c = self.cfg
         model = "accounts/fireworks/models/kimi-k3p1-pro"
-        self.assertEqual(set(c["providers"]), {"truefoundry", "truefoundry-gpt6", "fireworks"})
+        self.assertEqual(set(c["providers"]), {"fireworks"})
         self.assertEqual(
             (c["model"]["provider"], c["model"]["default"], c["model"]["base_url"]),
             ("fireworks", model, "https://api.fireworks.ai/inference/v1"),
         )
         fallbacks = [(f["provider"], f["model"]) for f in c["fallback_providers"]]
-        self.assertEqual(fallbacks, [("truefoundry", "gemini-group/gemini-4-argon")])
+        self.assertEqual(fallbacks, [])
         self.assertNotIn((c["model"]["provider"], c["model"]["default"]), fallbacks)
         self.assertEqual((c["delegation"]["provider"], c["delegation"]["model"]), ("fireworks", model))
         vision = c["auxiliary"]["vision"]
         self.assertEqual((vision["provider"], vision["model"]), ("auto", ""))
-        self.assertEqual(len(vision["fallback_chain"]), 2)
+        self.assertEqual(len(vision["fallback_chain"]), 0)
         self.assertEqual(
             c["auxiliary"]["background_review"],
             {
                 "provider": "fireworks",
                 "model": model,
-                "fallback_chain": [{"provider": "truefoundry", "model": "gemini-group/gemini-4-argon"}],
+                "fallback_chain": [],
             },
         )
         self.assertEqual(c["auxiliary"]["web_extract"], {"provider": "fireworks", "model": model})

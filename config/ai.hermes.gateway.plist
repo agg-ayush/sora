@@ -7,7 +7,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/ayush/.hermes/hermes-agent/venv/bin/python</string>
+        <string>__HOME__/.hermes/hermes-agent/venv/bin/python</string>
         <string>-m</string>
         <string>hermes_cli.main</string>
         <string>gateway</string>
@@ -16,16 +16,16 @@
     </array>
     
     <key>WorkingDirectory</key>
-    <string>/Users/ayush/.hermes</string>
+    <string>__HOME__/.hermes</string>
     
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/Users/ayush/.hermes/hermes-agent/venv/bin:/Users/ayush/.hermes/hermes-agent/node_modules/.bin:/Users/ayush/.hermes/node/bin:/Users/ayush/.hermes/node:/Users/ayush/.local/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/opt/homebrew/bin:/Users/ayush/.deno/bin:/Users/ayush/.npm-global/bin:/opt/homebrew/sbin:/usr/local/sbin</string>
+        <string>__HOME__/.hermes/hermes-agent/venv/bin:__HOME__/.hermes/hermes-agent/node_modules/.bin:__HOME__/.hermes/node/bin:__HOME__/.hermes/node:__HOME__/.local/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/opt/homebrew/bin:__HOME__/.deno/bin:__HOME__/.npm-global/bin:/opt/homebrew/sbin:/usr/local/sbin</string>
         <key>VIRTUAL_ENV</key>
-        <string>/Users/ayush/.hermes/hermes-agent/venv</string>
+        <string>__HOME__/.hermes/hermes-agent/venv</string>
         <key>HERMES_HOME</key>
-        <string>/Users/ayush/.hermes</string>
+        <string>__HOME__/.hermes</string>
     </dict>
 
     <key>LimitLoadToSessionType</key>
@@ -57,9 +57,9 @@
     </dict>
 
     <key>StandardOutPath</key>
-    <string>/Users/ayush/.hermes/logs/gateway.log</string>
+    <string>__HOME__/.hermes/logs/gateway.log</string>
     
     <key>StandardErrorPath</key>
-    <string>/Users/ayush/.hermes/logs/gateway.error.log</string>
+    <string>__HOME__/.hermes/logs/gateway.error.log</string>
 </dict>
 </plist>

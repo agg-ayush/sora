@@ -30,24 +30,15 @@ Claude-only and skills-only modes exit before it.
 - `tui_gateway/session_history.py`
   - `_legacy_display_kind(role, text)` — recognizes `[IMPORTANT: Background process ` (`process_complete`) and `[ASYNC DELEGATION BATCH COMPLETE` (`async_delegation_complete`) when projecting any untyped row (e.g. a turn interrupted before post-turn stamping).
 
-## 3. TrueFoundry tool-call ID compatibility
-
-**Patch:** `patches/truefoundry-tool-id.patch` (applied by `setup-hermes.sh`).
-
-**Why.** TrueFoundry appends a `__thought__<base64>` signature to Gemini tool-call IDs. Anthropic/Bedrock rejects IDs over 64 characters, so switching a Gemini session to an Anthropic model can fail with `toolUseId failed to satisfy constraint`.
-
-**Files + functions changed:**
-
-- `agent/anthropic_message_convert.py` — `_sanitize_tool_id` strips the `__thought__` suffix and hash-truncates IDs to at most 64 characters.
-
-## 4. Claude Teams and direct-Anthropic OAuth identity
+## 3. Direct-Anthropic OAuth identity
 
 **Patch:** `patches/anthropic-oauth-identity.patch` (applied by `setup-hermes.sh`). Verify: `pytest tests/agent/test_anthropic_route_oauth_identity.py` in the Hermes checkout.
 
-**Why.** TrueFoundry Claude Teams routes need Claude Code OAuth identity. Auxiliary calls must use the same route-identity rule as the main chat instead of hardcoding `is_oauth=False`.
+**Why.** Direct Claude Code subscription routes need OAuth identity. Auxiliary calls must use the same route-identity rule as the main chat instead of hardcoding `is_oauth=False`.
 
 **Files + functions changed:**
 
-- `agent/anthropic_credentials.py` — `anthropic_route_is_oauth` recognizes TrueFoundry Claude Teams providers.
+- `agent/anthropic_credentials.py` — `anthropic_route_is_oauth` accepts OAuth credentials only for native Anthropic routes.
+- `agent/anthropic_endpoints.py` — third-party endpoint detection requires the exact native hostname.
 - `agent/auxiliary_client.py` — `_maybe_wrap_anthropic` derives OAuth identity with `anthropic_route_is_oauth`.
-- `tests/agent/test_anthropic_route_oauth_identity.py` — covers TrueFoundry Claude Teams and direct-versus-third-party auxiliary identity.
+- `tests/agent/test_anthropic_route_oauth_identity.py` — covers direct-versus-third-party auxiliary identity.

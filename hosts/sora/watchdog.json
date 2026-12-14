@@ -8,8 +8,5 @@
   "notify": true,
   "ignore_platforms": [
     "whatsapp"
-  ],
-  "drift_exclude": [
-    "aws-creds-refresh.sh"
   ]
 }

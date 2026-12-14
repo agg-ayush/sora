@@ -168,10 +168,6 @@ def _check_available() -> bool:
 
 FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference"
 FIREWORKS_MODEL = "accounts/fireworks/models/kimi-k3p1-pro"
-CLAUDE_ROUTE_REFUSAL = (
-    "Claude Code must not run on the TrueFoundry gateway (pay-per-token anthropic-primary billing). "
-    "Use model_provider=fireworks for executor=claude."
-)
 
 
 def _read_k3_state(k3_config: Path) -> tuple[dict | None, str | None]:
@@ -828,24 +824,20 @@ def _start_session(args: dict) -> dict:
     model = str(args.get("model") or "").strip() or None
     effort = str(args.get("effort") or "").strip().lower() or None
     requested_provider = args.get("model_provider")
-    model_provider = str(requested_provider or ("fireworks" if executor == "claude" else "truefoundry")).strip().lower()
+    model_provider = str(requested_provider or ("fireworks" if executor == "claude" else "")).strip().lower()
 
     if not task_id or not prompt or not workdir:
         return {"ok": False, "error": "task_id, prompt, and workdir are required"}
     if executor not in {"claude", "codex"}:
         return {"ok": False, "error": f"invalid executor: {executor!r} (must be 'claude' or 'codex')"}
-    if model_provider not in {"truefoundry", "fireworks"}:
-        return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (must be 'truefoundry' or 'fireworks')"}
+    if executor == "claude" and model_provider != "fireworks":
+        return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (must be 'fireworks')"}
     if executor == "codex" and model_provider == "fireworks":
         return {"ok": False, "error": "model_provider=fireworks is not supported for executor=codex"}
-    if executor == "claude" and model_provider == "fireworks" and model not in {None, "k3p1", FIREWORKS_MODEL}:
+    if executor == "codex" and model_provider:
+        return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (omit it for executor=codex)"}
+    if executor == "claude" and model not in {None, "k3p1", FIREWORKS_MODEL}:
         return {"ok": False, "error": f"model {model!r} is not supported for executor=claude with model_provider=fireworks"}
-    if model_provider == "truefoundry" and executor == "claude":
-        # Claude Code through TF speaks the anthropic protocol, where the
-        # gateway strips group prefixes and bills every Claude model as
-        # anthropic-primary at list rates. truefoundry remains valid only for
-        # the codex executor (codex_responses transport).
-        return {"ok": False, "error": CLAUDE_ROUTE_REFUSAL}
     if effort and effort not in {"low", "medium", "high", "xhigh", "max"}:
         return {"ok": False, "error": f"invalid effort: {effort!r}"}
     fireworks_key = ""
@@ -916,15 +908,7 @@ def _start_session(args: dict) -> dict:
             exec_cmd += " --dangerously-bypass-approvals-and-sandbox"
         if model:
             exec_cmd += f" -m {shlex.quote(model)}"
-        if model == "gpt-6-sol" and worktree_path is not None:
-            # Plugin-created worktrees are untrusted dirs and stall on codex's
-            # trust prompt before the brief submits. Trust exactly this path
-            # for this launch only — -c is process-scoped, no config write.
-            trust = f'projects={{{json.dumps(str(worktree_path.resolve()))}={{trust_level="trusted"}}}}'
-            exec_cmd += f" -c {shlex.quote(trust)}"
-        # Codex 0.144.x has a bug where a positional prompt arg triggers a
-        # spurious "Missing environment variable: TFY_API_KEY" error. Launch
-        # bare and send the prompt via send-keys after a short startup delay.
+        # Launch bare and send the prompt via send-keys after a short startup delay.
         shell_cmd = (
             f"cd {shlex.quote(Path(rundir).as_posix())} && "
             f"{exec_cmd}"
@@ -958,13 +942,12 @@ def _start_session(args: dict) -> dict:
         # on the agent's behalf). NOTE: do NOT scrub FIREWORKS_API_KEY — the
         # fireworks path needs it (exported as ANTHROPIC_AUTH_TOKEN).
         env_scrub = " ".join(
-            f"unset {k}" for k in ("GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "TFY_API_KEY", "TRUEFOUNDRY_API_KEY")
+            f"unset {k}" for k in ("GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
         )
         if model_provider == "fireworks":
             # Route this session to Kimi K3.1 Pro on Fireworks' Anthropic-compatible
             # endpoint. CLAUDE_CONFIG_DIR isolates the session from the personal
-            # OAuth login + TF-gateway settings.json (which otherwise override
-            # env-var routing). ANTHROPIC_API_KEY must be explicitly empty so the
+            # OAuth login and ambient settings. ANTHROPIC_API_KEY must be explicitly empty so the
             # Bearer-token path (ANTHROPIC_AUTH_TOKEN) wins.
             fw_model = FIREWORKS_MODEL
             k3_exports = (
@@ -987,21 +970,6 @@ def _start_session(args: dict) -> dict:
                 f"{k3_exports}"
                 f"{exec_cmd} {shlex.quote(full_prompt)}"
             )
-        else:
-            # Never fall through to an ambient/default endpoint.
-            return {"ok": False, "error": CLAUDE_ROUTE_REFUSAL}
-    # Ensure TFY_API_KEY is available inside the tmux session (the tmux server
-    # may have been started before Hermes loaded .env, so it won't inherit the
-    # key from the current shell). Export it explicitly in the shell command.
-    tfy_key = os.environ.get("TFY_API_KEY") or ""
-    tfy_export = f"export TFY_API_KEY={shlex.quote(tfy_key)} && " if tfy_key else ""
-    shell_cmd = f"{tfy_export}{shell_cmd}"
-    # Final guard (defense in depth): no Claude Code launch may name the
-    # TrueFoundry gateway, whatever branch composed the command.
-    # The brief is excluded: a task about TrueFoundry may legitimately name it.
-    launch_shell = shell_cmd.replace(shlex.quote(full_prompt), "")
-    if executor == "claude" and "truefoundry.cloud" in launch_shell.lower():
-        return {"ok": False, "error": CLAUDE_ROUTE_REFUSAL}
     launch_args = ["tmux", "new-session", "-d", "-s", task_id, "-x", "160", "-y", "50", shell_cmd]
     launch = _run(_detached_tmux_launch(launch_args))
     if launch.returncode != 0 and launch.args[:1] == ["systemd-run"]:
@@ -1959,12 +1927,11 @@ CLAUDE_ORCHESTRATE_SCHEMA = {
             },
             "model_provider": {
                 "type": "string",
-                "enum": ["truefoundry", "fireworks"],
+                "enum": ["fireworks"],
                 "description": (
-                    "Backend routing (start; defaults to fireworks for claude and truefoundry for codex). "
-                    "truefoundry = codex executor only (refused for claude: anthropic-primary billing); "
-                    "fireworks = Kimi K3.1 Pro via Fireworks' Anthropic-compatible endpoint "
-                    "(claude executor only; isolated CLAUDE_CONFIG_DIR)."
+                    "Backend routing for the claude executor (start; default and only value fireworks). "
+                    "Uses Kimi K3.1 Pro via Fireworks' Anthropic-compatible endpoint and an isolated "
+                    "CLAUDE_CONFIG_DIR. Omit for codex."
                 ),
             },
             "effort": {

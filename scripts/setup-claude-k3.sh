@@ -64,7 +64,7 @@ if [ ! -e "$K3_DIR/CLAUDE.md" ] && [ ! -L "$K3_DIR/CLAUDE.md" ]; then
 
 - **AWS: use the `aws` CLI, never the shell's ambient IAM user.** For any AWS command, read or write, invoke it through the `aws` CLI explicitly.
 
-- **Google Docs/Sheets/Slides/Drive/Gmail/Calendar: use `gog`, not a raw fetch.** These are gated behind OAuth, so a direct WebFetch/HTTP call will fail. Use `gog` (on PATH as `gog`) instead — it's authorized as ayushaggarwal018@gmail.com covering gmail, calendar, drive, docs, sheets, and slides.
+- **Google Docs/Sheets/Slides/Drive/Gmail/Calendar: use `gog`, not a raw fetch.** These are gated behind OAuth, so a direct WebFetch/HTTP call will fail. Use `gog` (on PATH as `gog`) with the account authorized for the relevant workspace.
 CLAUDEEOF
 fi
 

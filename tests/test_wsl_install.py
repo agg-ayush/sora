@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -469,13 +470,17 @@ class MacHostProfileStepTest(_SandboxCase):
         for script in (mac / "scripts").iterdir():
             self.assertTrue((sb.home / ".hermes" / "scripts" / script.name).is_file(), script.name)
         agents = sb.home / "Library" / "LaunchAgents"
-        for plist in (mac / "launchd").glob("*.plist"):
+        plists = list((mac / "launchd").glob("*.plist"))
+        for plist in plists:
             text = (agents / plist.name).read_text()
             self.assertNotIn("__HOME__", text)
             if "__HOME__" in plist.read_text():
                 self.assertIn(str(sb.home), text)
         calls = sb.calls_text()
-        self.assertIn("launchctl bootstrap gui/", calls)
+        if plists:
+            self.assertIn("launchctl bootstrap gui/", calls)
+        else:
+            self.assertNotIn("launchctl bootstrap gui/", calls)
         jobs = json.loads((mac / "cron-jobs.json").read_text())["jobs"]
         local = [j for j in jobs if "telegram" not in str(j.get("deliver", ""))]
         self.assertEqual(calls.count("hermes cron create"), len(local))
@@ -659,6 +664,52 @@ class BootstrapTest(_SandboxCase):
         r3 = self.bootstrap(sb, "--dry-run")
         self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
         self.assertNotIn("would install", r3.stdout)
+
+    def test_generic_scratch_install_excludes_company_content(self):
+        sb = self.make()
+        result = self.bootstrap(sb)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        hermes = sb.home / ".hermes"
+        expected_skills = (
+            "autonomous-ai-agents/tier1-suborchestration",
+            "autonomous-ai-agents/tier2-orchestration",
+            "software-development/design",
+            "software-development/pr-verification-audits",
+            "github/github-pr-workflow",
+            "research/research",
+            "web/web-design-guidelines",
+            "devops/kanban-run-forensics",
+            "communication/executive-summary-writing",
+        )
+        for rel in expected_skills:
+            self.assertTrue((hermes / "skills" / rel / "SKILL.md").is_file(), rel)
+
+        forbidden = re.compile(r"trilogy|truefoundry|ticoons|ti-hiring|devfactory|promptlens|excitel|saml2aws", re.I)
+        for _ in range(2):
+            for skills_root in (hermes / "skills", sb.home / ".claude" / "skills"):
+                for path in skills_root.rglob("*"):
+                    if path.is_symlink():
+                        self.assertIsNone(forbidden.search(str(path.relative_to(skills_root))), path)
+                        if path.is_dir():
+                            for source in path.rglob("*"):
+                                if source.is_file() and source.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json"}:
+                                    self.assertIsNone(forbidden.search(source.read_text(errors="replace")), source)
+            for name in ("trilogy-aws-key.py", "aws-creds-refresh.sh", "aws-creds-refresh-linux.sh",
+                         "aws-keep-hot.sh", "aws-keep-hot-linux.sh"):
+                self.assertFalse((hermes / "scripts" / name).exists(), name)
+            self.assertFalse((hermes / "agent-hooks" / "aws-token-refresh.sh").exists())
+            result = self.bootstrap(sb)
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+
+        setup = _SETUP.read_text()
+        self.assertIn("GENERIC_SHARED_SKILLS=(", setup)
+        self.assertNotIn('find "$REPO_DIR/skills/shared"', setup)
+        self.assertNotIn("install-managed-hook", setup)
+        for path in (_ROOT / "hosts").rglob("*"):
+            if path.is_file():
+                self.assertIsNone(forbidden.search(str(path.relative_to(_ROOT))), path)
+                self.assertIsNone(forbidden.search(path.read_text(errors="replace")), path)
+        self.assertFalse((_ROOT / "hosts" / "mac" / "launchd" / "com.devbox.tunnel.plist").exists())
 
     def test_seeded_real_k3_directories_are_preserved_and_converted_to_links(self):
         sb = self.make()

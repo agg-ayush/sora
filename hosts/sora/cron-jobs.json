@@ -29,15 +29,6 @@
       "enabled": true
     },
     {
-      "name": "sora-aws-keep-hot",
-      "schedule": "0 * * * *",
-      "script": "aws-keep-hot-linux.sh",
-      "no_agent": true,
-      "prompt": "AWS creds keep-hot",
-      "deliver": "local",
-      "enabled": true
-    },
-    {
       "name": "sora-host-liveness",
       "schedule": "0 */2 * * *",
       "script": "host-liveness-sweep.sh",

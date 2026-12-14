@@ -55,7 +55,7 @@ link_claude_skills() {
     log "Claude Code brainlift source missing: $public_skills/brainlift"
   fi
   # Shared skills that Claude Code also loads (single source under skills/shared; Hermes links them below).
-  for rel in creative/launch-video research/research; do
+  for rel in research/research; do
     name="$(basename "$rel")"
     src="$REPO_DIR/skills/shared/$rel"
     if [ -f "$src/SKILL.md" ]; then
@@ -75,25 +75,51 @@ if [ "${CLAUDE_SKILLS_ONLY:-false}" = true ]; then
   exit 0
 fi
 
-# Shared local skills: link category-preserving repo copies on every host.
+# Shared local skills: link only the generic catalog on every host.
 # Skills-only mode avoids unrelated Claude Code skill changes during reconciliation.
+GENERIC_SHARED_SKILLS=(
+  _root/local-state-monitoring
+  _root/plain-language-validator
+  _root/security-audit
+  autonomous-ai-agents/agent-orchestration-patterns
+  autonomous-ai-agents/computer-use
+  autonomous-ai-agents/hermes-agent
+  autonomous-ai-agents/merge-reconciler
+  communication/executive-summary-writing
+  creative/mockup-review-iteration
+  devops/kanban-run-forensics
+  devops/terminal-emulator-keybindings
+  github/github-auth
+  github/github-code-review
+  github/github-issue-to-pr
+  github/github-issues
+  github/github-pr-workflow
+  github/github-repo-management
+  productivity/document-to-action-items
+  productivity/meeting-action-items
+  productivity/ocr-and-documents
+  productivity/pdf
+  productivity/session-librarian
+  research/research
+  research/sherlock
+  software-development/dependency-advisory-remediation
+  software-development/design
+  software-development/hermes-agent-skill-authoring
+  software-development/plan
+  software-development/pr-verification-audits
+  software-development/python-testing-pitfalls
+  software-development/requesting-code-review
+  software-development/spike
+  web/web-design-guidelines
+)
 if [ -d "$REPO_DIR/skills/shared" ]; then
   mkdir -p "$HERMES_HOME/cache"
-  while IFS= read -r skill_md; do
-    src="$(dirname "$skill_md")"
-    parent="$(dirname "$src")"
-    nested=false
-    while [ "$parent" != "$REPO_DIR/skills/shared" ]; do
-      if [ -f "$parent/SKILL.md" ]; then
-        nested=true
-        break
-      fi
-      parent="$(dirname "$parent")"
-    done
-    if [ "$nested" = true ]; then
+  for rel in "${GENERIC_SHARED_SKILLS[@]}"; do
+    src="$REPO_DIR/skills/shared/$rel"
+    if [ ! -f "$src/SKILL.md" ]; then
+      log "WARNING: generic skill source missing: $src"
       continue
     fi
-    rel="${src#"$REPO_DIR/skills/shared/"}"
     case "$rel" in _root/*) rel="${rel#_root/}" ;; esac
     dest="$HERMES_HOME/skills/$rel"
     mkdir -p "$(dirname "$dest")"
@@ -106,7 +132,7 @@ if [ -d "$REPO_DIR/skills/shared" ]; then
       rm "$dest"
     fi
     ln -s "$src" "$dest"
-  done < <(find "$REPO_DIR/skills/shared" -name SKILL.md -type f)
+  done
   if [ ! -f "$HERMES_HOME/skills/software-development/design/SKILL.md" ]; then
     log "WARNING: $HERMES_HOME/skills/software-development/design does not resolve; /design-review falls back to the repo path"
   fi
@@ -168,10 +194,6 @@ for s in tier1-suborchestration tier2-orchestration; do
   ln -sfn "$REPO_DIR/skills/$s" "$HERMES_HOME/skills/autonomous-ai-agents/$s"
   ln -sfn "$REPO_DIR/skills/$s" "$HERMES_HOME/skills/$s"
 done
-if [ -d "$REPO_DIR/skills/devops/aws-devfactory-operations" ]; then
-  rm -rf "$HERMES_HOME/skills/devops/aws-devfactory-operations"
-  cp -R "$REPO_DIR/skills/devops/aws-devfactory-operations" "$HERMES_HOME/skills/devops/aws-devfactory-operations"
-fi
 mkdir -p "$HERMES_HOME/skills/software-development"
 PRT_LINK="$HERMES_HOME/skills/software-development/pr-review-toolkit"
 if [ -e "$PRT_LINK" ] && [ ! -L "$PRT_LINK" ]; then
@@ -186,7 +208,6 @@ link_skill() {
   fi
   ln -sfn "$src" "$dest"
 }
-link_skill "$REPO_DIR/skills/brainlift-writer" "$HERMES_HOME/skills/brainlift-writer"
 PUBLIC_SKILLS="${PUBLIC_SKILLS:-$HOME/repos/public_skills}"
 if [ ! -d "$PUBLIC_SKILLS/.git" ]; then
   git clone -q https://github.com/<stakeholder>/public_skills.git "$PUBLIC_SKILLS" || log "public_skills clone failed; brainlift review/render unavailable"
@@ -232,8 +253,6 @@ _reverse_removed_provider_patch() {
       log "reversed superseded provider patch: $file"
     elif git -C "$HERMES_AGENT_DIR" apply --check --include="$file" "$patch" >/dev/null 2>&1; then
       :
-    elif [ "$file" = agent/anthropic_message_convert.py ] && git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$REPO_DIR/patches/truefoundry-tool-id.patch" >/dev/null 2>&1; then
-      :
     elif git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$REPO_DIR/patches/anthropic-oauth-identity.patch" >/dev/null 2>&1; then
       :
     else
@@ -270,12 +289,12 @@ apply_hermes_patches() {
         else
           log "WARNING: $name failed to apply to $file; continuing"
           failed=$((failed + 1))
-          case "$name" in anthropic-oauth-identity.patch|truefoundry-tool-id.patch) required_failed=$((required_failed + 1)) ;; esac
+          case "$name" in anthropic-oauth-identity.patch) required_failed=$((required_failed + 1)) ;; esac
         fi
       else
         log "WARNING: !!! $name does NOT apply to $file (upstream drift or conflicting local edit) — resolve by hand; patch skipped for this file"
         failed=$((failed + 1))
-        case "$name" in anthropic-oauth-identity.patch|truefoundry-tool-id.patch) required_failed=$((required_failed + 1)) ;; esac
+        case "$name" in anthropic-oauth-identity.patch) required_failed=$((required_failed + 1)) ;; esac
       fi
     done < <(git -C "$HERMES_AGENT_DIR" apply --numstat "$patch" 2>/dev/null | awk -F'\t' '{print $3}')
   done
@@ -331,7 +350,6 @@ COMMON_SCRIPTS=(
   pr-wait.py
   t3-stop-gate.py
   test-error-journal.py
-  trilogy-aws-key.py
   watch_ci_main.py
   watch_ci_main.json
   watch_tier_events.py
@@ -343,21 +361,13 @@ for f in "${COMMON_SCRIPTS[@]}"; do
 done
 cp "$REPO_DIR/config/state-manifest.yaml" "$HERMES_HOME/scripts/state-manifest.yaml"
 
-if [ "$IS_MAC" = true ]; then
-  cp "$REPO_DIR/scripts/aws-creds-refresh.sh" "$HERMES_HOME/scripts/aws-creds-refresh.sh"
-  cp "$REPO_DIR/scripts/aws-keep-hot.sh" "$HERMES_HOME/scripts/aws-keep-hot.sh"
-else
-  cp "$REPO_DIR/scripts/aws-creds-refresh-linux.sh" "$HERMES_HOME/scripts/aws-creds-refresh-linux.sh"
-  cp "$REPO_DIR/scripts/aws-keep-hot-linux.sh" "$HERMES_HOME/scripts/aws-keep-hot-linux.sh"
-fi
 chmod +x "$HERMES_HOME/scripts/"*.sh "$HERMES_HOME/scripts/t3-stop-gate.py" 2>/dev/null || true
 
 log "syncing agent-hooks -> $HERMES_HOME/agent-hooks/"
 cp "$REPO_DIR/scripts/subagent-ledger-hook.py" "$HERMES_HOME/agent-hooks/subagent-ledger.py"
-cp "$REPO_DIR/scripts/aws-token-refresh-hook.sh" "$HERMES_HOME/agent-hooks/aws-token-refresh.sh"
 cp "$REPO_DIR/scripts/red-gate-hook.py" "$HERMES_HOME/agent-hooks/red-gate.py"
 cp "$REPO_DIR/scripts/capture-evidence.sh" "$HERMES_HOME/agent-hooks/capture-evidence.sh"
-chmod +x "$HERMES_HOME/agent-hooks/subagent-ledger.py" "$HERMES_HOME/agent-hooks/aws-token-refresh.sh" "$HERMES_HOME/agent-hooks/red-gate.py" "$HERMES_HOME/agent-hooks/capture-evidence.sh"
+chmod +x "$HERMES_HOME/agent-hooks/subagent-ledger.py" "$HERMES_HOME/agent-hooks/red-gate.py" "$HERMES_HOME/agent-hooks/capture-evidence.sh"
 
 # 5. synapse-mem Hermes provider activation, only from an up-to-date main checkout
 SMEM_REPO="${SMEM_REPO:-$HOME/repos/synapse-mem}"
@@ -441,19 +451,6 @@ json.dump(settings, open(k3_settings_path, "w"), indent=2)
 PY
 fi
 
-# 6b. Machine-wide Claude Code managed hook: blocks Claude Code on the TrueFoundry LLM gateway
-# (pay-per-token anthropic-primary billing). Needs root; without passwordless sudo, print the
-# one-line command for the owner and continue.
-if sudo -n true 2>/dev/null; then
-  if sudo -n sh "$REPO_DIR/config/claude-code/install-managed-hook.sh"; then
-    log "installed Claude Code managed hook (blocks TrueFoundry endpoint)"
-  else
-    log "WARNING: Claude Code managed hook install failed; run: sudo sh $REPO_DIR/config/claude-code/install-managed-hook.sh"
-  fi
-else
-  log "NOTE: Claude Code managed hook not installed (no passwordless sudo). Run once: sudo sh $REPO_DIR/config/claude-code/install-managed-hook.sh"
-fi
-
 # 7. Global gitignore (.serena/, .ui-flow/, .graphify/, graphify-out/, .claude/settings.local.json)
 GIT_IGNORE="$(git config --global core.excludesfile || true)"
 if [ -z "$GIT_IGNORE" ]; then
@@ -505,7 +502,7 @@ elif [ "$IS_MAC" = true ]; then
     log "watchdog launchd agent already installed"
   elif [ -f "$REPO_DIR/config/ai.hermes.watchdog.plist" ]; then
     mkdir -p "$HOME/Library/LaunchAgents" "$HERMES_HOME/logs"
-    sed "s|/Users/ayush|$HOME|g" "$REPO_DIR/config/ai.hermes.watchdog.plist" > "$WD_PLIST"
+    sed "s|__HOME__|$HOME|g" "$REPO_DIR/config/ai.hermes.watchdog.plist" > "$WD_PLIST"
     log "installed watchdog launchd agent"
     launchctl bootstrap "gui/$(id -u)" "$WD_PLIST" 2>/dev/null || log "note: load the watchdog with: launchctl bootstrap gui/$(id -u) $WD_PLIST"
   fi

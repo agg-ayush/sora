@@ -1,8 +1,6 @@
 """One-time migration from the removed provider patch to the neutral replacements."""
 
-import hashlib
 import os
-import re
 import subprocess
 import tempfile
 import textwrap
@@ -67,7 +65,7 @@ def _tool_use_block(tool_id: Any, name: Any, tool_input: Any) -> dict[str, Any]:
 
 
 def _maybe_wrap_anthropic(
-    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None
+    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None
 ) -> Any:
     """Rewrap a plain OpenAI client in ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic Messages.
 
@@ -89,7 +87,7 @@ def _read_nous_auth() -> Optional[dict]:
     # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
     # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
     api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
-    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)
+    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)
 
 
 def _profile_declared_messages_wire(provider: str) -> Optional[str]:
@@ -116,45 +114,26 @@ def _profile_declared_messages_wire(provider: str) -> Optional[str]:
 }
 
 
-def _legacy_patch() -> str:
+def _legacy_patch() -> str | None:
     deleting = subprocess.run(
         ["git", "-C", str(ROOT), "log", "--diff-filter=D", "-1", "--format=%H", "--", LEGACY_REL],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
     revision = f"{deleting}^:{LEGACY_REL}" if deleting else f"HEAD:{LEGACY_REL}"
-    return subprocess.run(["git", "-C", str(ROOT), "show", revision], capture_output=True, text=True, check=True).stdout
+    result = subprocess.run(["git", "-C", str(ROOT), "show", revision], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
 
 
 class ProviderPatchMigrationTest(unittest.TestCase):
-    def test_tool_id_patch_preserves_sanitization_contract(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            agent = Path(tmp) / "agent"
-            source = agent / "agent/anthropic_message_convert.py"
-            source.parent.mkdir(parents=True)
-            source.write_text(BASE_FILES["agent/anthropic_message_convert.py"])
-            subprocess.run(["git", "init", "-q"], cwd=agent, check=True)
-            subprocess.run(
-                ["git", "-C", str(agent), "apply", str(ROOT / "patches/truefoundry-tool-id.patch")],
-                check=True,
-            )
-            text = source.read_text()
-            start = text.index("def _sanitize_tool_id")
-            end = text.index("\ndef _tool_use_block", start)
-            namespace = {"hashlib": hashlib, "re": re}
-            exec(text[start:end], namespace)
-            clean = namespace["_sanitize_tool_id"]
+    def test_oauth_patch_is_generic_direct_anthropic_only(self):
+        text = (ROOT / "patches" / "anthropic-oauth-identity.patch").read_text()
+        for token in ("truefoundry", "promptlens", "trilogy", "_CLAUDE_TEAMS_PROVIDERS"):
+            self.assertNotIn(token, text.lower())
+        self.assertIn("api.anthropic.com", text)
+        self.assertIn("anthropic_route_is_oauth", text)
+        self.assertFalse((ROOT / "patches" / "truefoundry-tool-id.patch").exists())
 
-            self.assertEqual(clean("abc__thought__c2ln"), "abc")
-            self.assertEqual(clean("abc__thought__"), "abc")
-            self.assertEqual(clean("__thought__c2ln"), "tool_0")
-            self.assertEqual(clean(""), "tool_0")
-            self.assertEqual(clean("x" * 64), "x" * 64)
-            first = clean("x" * 65)
-            second = clean("y" * 65)
-            self.assertEqual((len(first), len(second)), (64, 64))
-            self.assertNotEqual(first, second)
-
-    def test_legacy_patch_is_reversed_before_required_neutral_patches(self):
+    def test_oauth_patch_applies_after_available_legacy_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             agent = root / "agent"
@@ -165,9 +144,11 @@ class ProviderPatchMigrationTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
             subprocess.run(["git", "init", "-q"], cwd=agent, check=True)
-            legacy = root / "legacy.patch"
-            legacy.write_text(_legacy_patch())
-            subprocess.run(["git", "-C", str(agent), "apply", str(legacy)], check=True)
+            legacy_text = _legacy_patch()
+            if legacy_text is not None:
+                legacy = root / "legacy.patch"
+                legacy.write_text(legacy_text)
+                subprocess.run(["git", "-C", str(agent), "apply", str(legacy)], check=True)
 
             functions = root / "functions.sh"
             text = SETUP.read_text()
@@ -188,27 +169,26 @@ class ProviderPatchMigrationTest(unittest.TestCase):
             command = f'PROVIDER_PATCH_MIGRATION="{home}/migration.done"; log() {{ printf "%s\\n" "$*"; }}; . "{functions}"; apply_hermes_patches'
             first = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-            self.assertIn("reversed superseded provider patch", first.stdout)
+            if legacy_text is None:
+                self.assertNotIn("reversed superseded provider patch", first.stdout)
+            else:
+                self.assertIn("reversed superseded provider patch", first.stdout)
             self.assertTrue((home / "migration.done").exists())
             credentials = (agent / "agent/anthropic_credentials.py").read_text()
             endpoints = (agent / "agent/anthropic_endpoints.py").read_text()
             auxiliary = (agent / "agent/auxiliary_client.py").read_text()
             convert = (agent / "agent/anthropic_message_convert.py").read_text()
-            self.assertIn("_CLAUDE_TEAMS_PROVIDERS", credentials)
-            self.assertIn('host == "promptlens.trilogy.com"', credentials)
+            self.assertIn("_OAUTH_PROVIDERS", credentials)
             self.assertIn("is_native_anthropic_host(base_url)", credentials)
+            self.assertNotIn("promptlens", credentials)
             self.assertNotIn("seatbelt", endpoints)
-            self.assertIn(
-                'base_url_hostname(base_url or "") not in {"api.anthropic.com", "promptlens.trilogy.com"}',
-                endpoints,
-            )
+            self.assertIn('base_url_hostname(base_url or "") != "api.anthropic.com"', endpoints)
             self.assertIn("provider=provider", auxiliary)
-            self.assertIn("__thought__", convert)
-            for patch in ("anthropic-oauth-identity.patch", "truefoundry-tool-id.patch"):
-                subprocess.run(
-                    ["git", "-C", str(agent), "apply", "--reverse", "--check", str(ROOT / "patches" / patch)],
-                    capture_output=True, check=True,
-                )
+            self.assertEqual(convert, BASE_FILES["agent/anthropic_message_convert.py"])
+            subprocess.run(
+                ["git", "-C", str(agent), "apply", "--reverse", "--check", str(ROOT / "patches" / "anthropic-oauth-identity.patch")],
+                capture_output=True, check=True,
+            )
 
             second = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(second.returncode, 0, second.stdout + second.stderr)

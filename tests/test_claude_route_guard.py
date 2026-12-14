@@ -1,4 +1,4 @@
-"""Tests that Claude Code can never be launched against the TrueFoundry gateway."""
+"""Focused Claude Code Fireworks and generic Codex route tests."""
 
 import importlib.util
 import json
@@ -22,13 +22,8 @@ claude_orchestrate = importlib.util.module_from_spec(_spec)
 sys.modules["claude_orchestrate"] = claude_orchestrate
 _spec.loader.exec_module(claude_orchestrate)
 
-TF_URL = "https://<llm-gateway>.truefoundry.cloud/api/llm"
-
-
 class ClaudeRouteGuardTest(unittest.TestCase):
-    """Claude Code on the TrueFoundry gateway bills every model as
-    anthropic-primary at list price. Every executor=claude start that would
-    route there must be refused; the default Fireworks route must not be."""
+    """Claude defaults to isolated Fireworks routing; Codex uses its direct CLI environment."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -50,7 +45,7 @@ class ClaudeRouteGuardTest(unittest.TestCase):
             "executor": "claude",
         }
         args.update(overrides)
-        env = {"FIREWORKS_API_KEY": "DUMMY_FW", "TFY_API_KEY": "DUMMY_TFY", **(env or {})}
+        env = {"FIREWORKS_API_KEY": "DUMMY_FW", **(env or {})}
         with patch.object(claude_orchestrate, "_session_exists", return_value=False), \
              patch.object(claude_orchestrate, "_artifact_dir", return_value=self.artifact_dir), \
              patch.object(claude_orchestrate, "get_hermes_home", return_value=self.artifact_dir), \
@@ -82,22 +77,6 @@ class ClaudeRouteGuardTest(unittest.TestCase):
             fh.close()
             return None
 
-    def assertRefused(self, res):
-        self.assertFalse(res.get("ok"), res)
-        err = res.get("error", "")
-        self.assertIn("TrueFoundry", err)
-        self.assertIn("fireworks", err)
-        self.assertEqual(self._launch_cmds(), [], "tmux must never be launched on a refused route")
-
-    def test_truefoundry_provider_refused_for_every_model(self):
-        for model in (None, "claude-group/claude-opus-5-5", "gemini-group/gemini-4-argon", "opus", "claude-sonnet-5"):
-            with self.subTest(model=model):
-                self.captured.clear()
-                kw = {"model_provider": "truefoundry"}
-                if model:
-                    kw["model"] = model
-                self.assertRefused(self._start(**kw))
-
     def test_unsupported_fireworks_model_pins_are_refused_before_launch(self):
         for model in ("opus", "claude-group/claude-opus-5-5", "gemini-group/gemini-4-argon"):
             with self.subTest(model=model):
@@ -125,16 +104,23 @@ class ClaudeRouteGuardTest(unittest.TestCase):
                 self.assertFalse(res.get("ok"))
                 self.assertEqual(self._launch_cmds(), [])
 
-    def test_final_guard_refuses_truefoundry_url_in_composed_command(self):
-        # Defense in depth: even if a branch composed a TF endpoint, the launch is refused.
-        with patch.object(claude_orchestrate, "FIREWORKS_BASE_URL", TF_URL):
-            res = self._start(model_provider="fireworks")
-        self.assertRefused(res)
+    def test_removed_gateway_provider_is_invalid_for_every_executor(self):
+        for executor in ("claude", "codex"):
+            with self.subTest(executor=executor):
+                self.captured.clear()
+                res = self._start(executor=executor, model_provider="truefoundry")
+                self.assertFalse(res.get("ok"), res)
+                self.assertIn("invalid model_provider", res.get("error", ""))
+                self.assertEqual(self._launch_cmds(), [])
 
-    def test_brief_text_naming_truefoundry_does_not_trip_the_guard(self):
-        res = self._start(model_provider="fireworks", prompt="document https://<llm-gateway>.truefoundry.cloud/api/llm billing")
+    def test_codex_default_does_not_export_gateway_credentials(self):
+        res = self._start(executor="codex", env={"TFY_API_KEY": "SECRET"})
         self.assertTrue(res.get("ok"), res)
-        self.assertEqual(len(self._launch_cmds()), 1)
+        cmd = self._launch_cmds()[0][-1]
+        self.assertNotIn("TFY_API_KEY", cmd)
+        self.assertNotIn("SECRET", cmd)
+        meta = json.loads((self.artifact_dir / "meta.json").read_text())
+        self.assertIsNone(meta["model_provider"])
 
     def test_default_provider_is_fireworks_kimi_k3p1(self):
         res = self._start()
@@ -167,17 +153,17 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         res = self._start(env={
             "ANTHROPIC_API_KEY_BACKUP": "OLD_BACKUP",
             "BACKUP_ANTHROPIC_API_KEY": "OLDER_BACKUP",
-            "ANTHROPIC_CUSTOM_HEADERS": "x-tfy-api-key: SECRET",
+            "ANTHROPIC_CUSTOM_HEADERS": "x-legacy-api-key: SECRET",
         })
         self.assertTrue(res.get("ok"), res)
         cmd = self._launch_cmds()[0][-1]
         self.assertIn("unset ANTHROPIC_API_KEY_BACKUP BACKUP_ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS", cmd)
-        self.assertNotIn("x-tfy-api-key: SECRET", cmd)
+        self.assertNotIn("x-legacy-api-key: SECRET", cmd)
         self.assertNotIn("OLD_BACKUP", cmd)
         self.assertNotIn("OLDER_BACKUP", cmd)
 
     def test_codex_fireworks_is_rejected_without_artifacts(self):
-        res = self._start(executor="codex", model="gpt-6-sol", model_provider="fireworks")
+        res = self._start(executor="codex", model="gpt-5", model_provider="fireworks")
         self.assertFalse(res.get("ok"), res)
         self.assertIn("not supported", res["error"])
         self.assertEqual(self._launch_cmds(), [])
@@ -283,16 +269,6 @@ class ClaudeRouteGuardTest(unittest.TestCase):
             self.assertEqual(set(state["projects"]), {"/repo/one", "/repo/two"})
             self.assertTrue(all(project["hasTrustDialogAccepted"] for project in state["projects"].values()))
 
-    def test_codex_truefoundry_unchanged(self):
-        for provider in (None, "truefoundry"):
-            with self.subTest(provider=provider):
-                kwargs = {"executor": "codex", "model": "gpt-6-sol"}
-                if provider:
-                    kwargs["model_provider"] = provider
-                res = self._start(**kwargs)
-                self.assertTrue(res.get("ok"), res)
-
-
 class NativeClaudeStatusTest(unittest.TestCase):
     def test_active_k3_status_precedes_legacy_status_for_reused_task_id(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -306,75 +282,6 @@ class NativeClaudeStatusTest(unittest.TestCase):
             with patch.object(claude_orchestrate, "get_hermes_home", return_value=Path(tmp)):
                 self.assertEqual(claude_orchestrate._native_claude_status("t2-reused"), "working")
                 self.assertEqual(claude_orchestrate._native_claude_status("t2-legacy"), "idle")
-
-
-class CodexWorktreeTrustTest(unittest.TestCase):
-    """The gpt-6-sol codex trust override applies to exactly the generated
-    worktree path, and to nothing else."""
-
-    def setUp(self):
-        self._tmpdir = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmpdir.cleanup)
-        self.artifact_dir = Path(self._tmpdir.name)
-        self.workdir = self.artifact_dir / "repo"
-        self.workdir.mkdir()
-        self.captured_cmds = []
-
-    def _fake_run(self, cmd, timeout=None):
-        self.captured_cmds.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    def _start(self, **overrides):
-        args = {
-            "task_id": "t2-test-codex-trust",
-            "prompt": "reply PONG",
-            "workdir": str(self.workdir),
-            "executor": "codex",
-            "model": "gpt-6-sol",
-            "model_provider": "truefoundry",
-        }
-        args.update(overrides)
-        launch_env = {"FIREWORKS_API_KEY": "DUMMY_FW"} if args.get("executor") == "claude" else {}
-        with patch.object(claude_orchestrate, "_session_exists", return_value=False), \
-             patch.object(claude_orchestrate, "_artifact_dir", return_value=self.artifact_dir), \
-             patch.object(claude_orchestrate, "get_hermes_home", return_value=self.artifact_dir), \
-             patch.object(claude_orchestrate, "_session_state", return_value={"state": "working"}), \
-             patch.object(claude_orchestrate, "_run", side_effect=self._fake_run), \
-             patch("time.sleep"), \
-             patch.dict(os.environ, launch_env, clear=True):
-            return claude_orchestrate._start(args)
-
-    def _shell_cmd(self):
-        for cmd in self.captured_cmds:
-            if cmd[:3] == ["tmux", "new-session", "-d"]:
-                return cmd[-1]
-        self.fail("no tmux new-session captured")
-
-    def _expected_worktree(self):
-        return (Path(self.workdir).parent / claude_orchestrate.WORKTREES_DIRNAME / "wt1").resolve()
-
-    def test_worktree_sol_gets_exact_trust_override(self):
-        res = self._start(worktree="wt1")
-        self.assertTrue(res.get("ok"), res)
-        cmd = self._shell_cmd()
-        expected = f'projects={{"{self._expected_worktree()}"={{trust_level="trusted"}}}}'
-        self.assertIn(f" -c '{expected}'", cmd)
-        self.assertIn("-m gpt-6-sol", cmd)
-
-    def test_no_override_without_worktree(self):
-        res = self._start()
-        self.assertTrue(res.get("ok"), res)
-        self.assertNotIn("trust_level", self._shell_cmd())
-
-    def test_no_override_for_other_model(self):
-        res = self._start(worktree="wt1", model="gpt-5.6-terra")
-        self.assertTrue(res.get("ok"), res)
-        self.assertNotIn("trust_level", self._shell_cmd())
-
-    def test_no_override_for_claude_executor(self):
-        res = self._start(worktree="wt1", executor="claude", model_provider="fireworks", model=None)
-        self.assertTrue(res.get("ok"), res)
-        self.assertNotIn("trust_level", self._shell_cmd())
 
 
 if __name__ == "__main__":

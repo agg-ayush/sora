@@ -1,5 +1,5 @@
 # Hermes config template — setup-hermes.sh copies this to ~/.hermes/config.yaml ONLY when that file is absent.
-# Regenerated from the live Mac config 2026-11-08. NO secrets here: credentials are environment-variable references; fill ~/.hermes/.env.
+# Credentials are environment-variable references; fill ~/.hermes/.env.
 
 # Default route: Kimi K3.1 Pro through Fireworks.
 model:
@@ -12,54 +12,10 @@ model:
     k3: fireworks/accounts/fireworks/models/kimi-k3
     glm53f: fireworks/accounts/fireworks/models/glm-5p3-flash
     glm53: fireworks/accounts/fireworks/models/glm-5p3
-    gpt6sol: truefoundry-gpt6/openai-group/gpt-6-sol
-    gpt56sol: truefoundry/openai-group/gpt-5.6-sol
-    sonnet55: truefoundry/claude-group/claude-sonnet-5-5
-    gpt61sol: truefoundry/openai-group/gpt-6.1-sol
-    argon: truefoundry/gemini-group/gemini-4-argon
     k3p1: fireworks/accounts/fireworks/models/kimi-k3p1-pro
   context_length: 1000000
 # Provider credentials are environment-variable references resolved from ~/.hermes/.env.
 providers:
-  truefoundry:
-    api: https://<llm-gateway>.truefoundry.cloud/api/llm/api/inference/openai/v1
-    api_key: ${TRUEFOUNDRY_API_KEY}
-    default_model: gemini-group/gemini-3.1-pro
-    models:
-      claude-group/claude-fable-5:
-        context_length: 1000000
-      claude-group/claude-haiku-4-5:
-        context_length: 200000
-      claude-group/claude-opus-4-8:
-        context_length: 1000000
-      claude-group/claude-sonnet-5:
-        context_length: 1000000
-      claude-opus-4-8:
-        context_length: 1000000
-      claude-sonnet-5:
-        context_length: 1000000
-      fireworks-group/glm-5p2:
-        context_length: 1000000
-      gemini-group/gemini-3.1-pro:
-        context_length: 1048576
-      gemini-group/gemini-3.5-flash:
-        context_length: 1048576
-      openai-group/gpt-5.6-luna:
-        context_length: 1050000
-      openai-group/gpt-5.6-sol:
-        context_length: 1050000
-      openai-group/gpt-5.6-terra:
-        context_length: 1050000
-      claude-group/claude-sonnet-5-5:
-        context_length: 1000000
-      gemini-group/gemini-4-argon:
-        context_length: 1048576
-        api_mode: chat
-      openai-group/gpt-6.1-sol:
-        context_length: 1050000
-    name: TrueFoundry
-    extra_body:
-      reasoning_effort: medium
   fireworks:
     models:
       accounts/fireworks/models/kimi-k3:
@@ -70,15 +26,8 @@ providers:
         context_length: 1000000
       accounts/fireworks/models/glm-5p3:
         context_length: 1000000
-  truefoundry-gpt6:
-    api: https://<llm-gateway>.truefoundry.cloud/api/llm/api/inference/openai/v1
-    api_key: ${TRUEFOUNDRY_PERSONAL_TOKEN}
-    transport: codex_responses
-    name: TrueFoundry GPT-6
-# Fallback when the primary route fails: Gemini 4 Argon (TrueFoundry).
-fallback_providers:
-- model: gemini-group/gemini-4-argon
-  provider: truefoundry
+# Optional fallback routes can be added without changing the Fireworks default.
+fallback_providers: []
 agent:
   max_turns: 200
   verify_on_stop: auto
@@ -133,16 +82,12 @@ compression:
   threshold_tokens: 500000
 prompt_caching:
   cache_ttl: 5m
-# Side-task routing. vision = auto with a fallback chain; review/extract use Kimi K3.1 Pro.
+# Side-task routing. review/extract use Kimi K3.1 Pro.
 auxiliary:
   vision:
     provider: auto
     model: ''
-    fallback_chain:
-    - provider: fireworks
-      model: accounts/fireworks/models/kimi-k3p1-pro
-    - provider: truefoundry
-      model: gemini-group/gemini-4-argon
+    fallback_chain: []
   compression:
     provider: fireworks
     model: accounts/fireworks/models/glm-5p3-flash
@@ -161,9 +106,7 @@ auxiliary:
   background_review:
     provider: fireworks
     model: accounts/fireworks/models/kimi-k3p1-pro
-    fallback_chain:
-    - provider: truefoundry
-      model: gemini-group/gemini-4-argon
+    fallback_chain: []
   web_extract:
     provider: fireworks
     model: accounts/fireworks/models/kimi-k3p1-pro
@@ -295,10 +238,6 @@ plugins:
   scan_on_install: true
 # Hook scripts live in ~/.hermes/agent-hooks/ (devbox/setup-hermes.sh copies them there).
 hooks:
-  post_tool_call:
-  - command: ~/.hermes/agent-hooks/aws-token-refresh.sh
-    matcher: ^terminal$
-    timeout: 10
   subagent_stop:
   - command: ~/.hermes/agent-hooks/subagent-ledger.py
     timeout: 5
@@ -329,11 +268,6 @@ mcp_servers:
     headers:
       Authorization: ${SUPABASE_MCP_AUTHORIZATION}
     url: https://mcp.supabase.com/mcp
-  ticoons:
-    url: https://<internal-host>/api/v1/mcp
-    headers:
-      Authorization: ${TICOONS_MCP_AUTHORIZATION}
-    enabled: true
   recall:
     url: https://ap-northeast-1.recall.ai/mcp
     headers:
@@ -437,14 +371,6 @@ session_reset:
   mode: idle
 # Per-model capability overrides (Kimi K3.1 Pro vision).
 model_overrides:
-  truefoundry-gpt6:
-    openai-group/gpt-6-sol:
-      context_window: 1050000
-      supports_tools: true
-      supports_reasoning: true
-  truefoundry:
-    openai-group/gpt-5.6-sol:
-      context_window: 1050000
   fireworks:
     accounts/fireworks/models/kimi-k3p1-pro:
       supports_vision: true

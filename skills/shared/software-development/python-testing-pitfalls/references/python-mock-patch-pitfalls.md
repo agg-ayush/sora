@@ -122,7 +122,7 @@ or silently produces no signal:
 
 - **The subprocess inherits the full parent environment by default**,
   including real API keys picked up from `.env`/shell export (e.g.
-  `TFY_API_KEY`, `OPENAI_API_KEY`). If the code under test has LLM-backed
+  `LLM_API_KEY`, `OPENAI_API_KEY`). If the code under test has LLM-backed
   branches, the subprocess makes REAL network calls and hangs instead of
   failing fast. Fix: explicitly scrub known LLM/API-key env vars before the
   subprocess call. But before scrubbing, check whether any of those same vars

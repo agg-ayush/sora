@@ -13,7 +13,7 @@ default `true` — passes `--dangerously-skip-permissions`).
 
 Refuses if a tmux session named `task_id` already exists. Writes
 `prompt.md`/`status.md`/`meta.json` to
-`C:/Users/Ayush/AppData/Local/hermes/tasks/<task_id>/`, launches `claude` in
+`~/.hermes/tasks/<task_id>/`, launches `claude` in
 a detached tmux session sized 160x50, and pipes the pane to `tmux.log` in
 the artifact dir. The prompt is extended with an instruction for Claude to
 write its phase (`investigating`/`implementing`/`testing`/`blocked`/
