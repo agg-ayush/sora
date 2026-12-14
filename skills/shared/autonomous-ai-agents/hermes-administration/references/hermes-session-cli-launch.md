@@ -23,7 +23,7 @@ See refs: `wedged-session-recovery.md` (mid-task stall), `clarify-loop-blocking.
 also multi-choice pickers).
 
 See archived `dispatch-style-inheritance.md` note (not an active skill reference; verify the current tier skill instead): spawned coding/design/review
-sessions don't inherit Ayush's Hermes-memory style rules (comment terseness,
+sessions don't inherit the user's Hermes-memory style rules (comment terseness,
 customer-facing changesets, PR description conventions) — restate them in every
 dispatch prompt or expect a rewrite round.
 
@@ -178,10 +178,9 @@ disappeared session, just stalled. This is CHEAPER to recover than a full respaw
    respawn under a new name; that would abandon a perfectly good session for no reason.
 2. Verify the network/gateway is actually back before steering, so you're not re-triggering
    the same failure immediately: `curl -sS -o /dev/null -w '%{http_code}' --max-time 10
-   <the configured non-TF endpoint, such as https://api.fireworks.ai/inference>` — any HTTP response
-   proves reachability; an unauthenticated GET may legitimately return 404. (A direct `curl https://api.anthropic.com` check is irrelevant here if the worker
-   routes through a TrueFoundry/custom gateway, not direct Anthropic — check the actual
-   configured base URL, don't assume.)
+   <the configured endpoint, such as https://api.fireworks.ai/inference>` — any HTTP response
+   proves reachability; an unauthenticated GET may legitimately return 404. A probe of a different
+   provider is irrelevant; check the actual configured base URL rather than assuming a route.
 3. Steer a resume message into the SAME session (`tmux send-keys -t <name> -l '<msg>'` then
    `Enter`) explicitly naming: network is back, what unit/phase it was mid-way through, which
    units are already committed (so it doesn't re-do finished work), and an instruction to
@@ -759,21 +758,15 @@ git rebase origin/main   # resolve conflicts if any
 Re-run the test suite once after the rebase before trusting any gate/review
 result from before it — treat the pre-rebase run as void.
 
-> **Policy:** Claude Code must never run against the TrueFoundry gateway (pay-per-token `anthropic-primary` billing); a machine-wide managed hook and `claude_orchestrate` block it. Do not reuse a TF-gateway `ANTHROPIC_BASE_URL` for a Claude Code launch. The TF-gateway examples below are historical; launch Claude Code through `claude_orchestrate` with `model_provider=fireworks`.
+> **Policy:** Launch Claude Code through `claude_orchestrate` with the default `model_provider=fireworks`, `model_provider=anthropic` for the normal subscription login, or `model_provider=auto` for direct-first fallback. Clear ambient endpoint and config overrides before using the subscription route.
 
 When launching a headless/interactive Claude Code CLI into a tmux pane for a
 handoff (this skill's core pattern, applied to `claude` instead of `hermes
-chat`), you can hit `Login: Expired — log in again` even though
-`~/.claude/settings.json` has a working TrueFoundry-gateway config
-(`ANTHROPIC_BASE_URL` + `ANTHROPIC_CUSTOM_HEADERS: "x-tfy-api-key: <key>"`).
-That header is a **routing** credential, not an **auth** credential. Setting
-`ANTHROPIC_AUTH_TOKEN` (or `ANTHROPIC_API_KEY`) to the same tfy key to try to
-"fix" the expired login produces `401 anthropic error: Invalid bearer token`
-and several silent retries before it surfaces — a plausible-looking guess that
-wastes a full launch cycle. Likewise, don't probe gateway auth with
-`claude --bare -p ...`: `--bare` skips loading `~/.claude/settings.json`
-entirely (so `ANTHROPIC_CUSTOM_HEADERS` never applies) and the probe just
-hangs against a request that can't route.
+chat`), you can hit `Login: Expired — log in again` when ambient endpoint or
+custom-header settings redirect the normal login. Clear those overrides rather
+than copying a routing credential into `ANTHROPIC_AUTH_TOKEN` or
+`ANTHROPIC_API_KEY`; a routing credential is not proof of subscription auth.
+Use `claude auth status --text` to distinguish routing from an expired login.
 
 Correct handling:
 1. Confirm the real state first: `claude auth status --text` (do this before
@@ -825,9 +818,9 @@ triggered the escalation.
 
 ## Pitfall: routing `claude` to a third-party Anthropic-compatible endpoint (Fireworks/Kimi K3, or similar) — cached OAuth silently overrides env-var routing
 
-`claude_orchestrate`'s `model_provider` param (`fireworks` default;
-`truefoundry` is refused for the claude executor) exists because pointing the `claude` CLI at a non-Anthropic,
-non-TF-gateway endpoint via plain env vars (`ANTHROPIC_BASE_URL`,
+`claude_orchestrate`'s `model_provider` param (`fireworks` default; `auto`
+probes the direct subscription route first) exists because pointing the `claude` CLI at a non-Anthropic
+endpoint via plain env vars (`ANTHROPIC_BASE_URL`,
 `ANTHROPIC_AUTH_TOKEN`) does NOT work reliably on a machine with an existing
 Claude Code OAuth login — the cached OAuth state overrides env-based routing,
 and the failure looks like a credential problem (401/403 from the target
@@ -850,7 +843,7 @@ archived `fireworks-kimi-k3-routing.md` note (not an active skill reference; ver
 
 ## Pitfall: a Claude Code pane showing "sonnet" / a high context-% is a COSMETIC TUI display quirk, not proof the actual API call misrouted — verify the real destination before declaring a routing failure
 
-Observed directly: during a `model_provider=truefoundry` design-author session, the tmux
+Observed directly: during a `model_provider=fireworks` design-author session, the tmux
 pane displayed the model name as `sonnet` and climbed to 83%/200k context with repeated
 auto-compaction, which was read (and reported to the user) as "it's routing to claude-sonnet's
 200k window instead of Kimi K3's 1M." The user corrected this after the fact: the actual tool
@@ -867,12 +860,8 @@ user, or as the reason for restarting/switching engines), verify the REAL destin
 e.g. confirm `ANTHROPIC_BASE_URL`/`ANTHROPIC_CUSTOM_HEADERS`/`model_provider` actually in effect
 for that process (`ps -p <pid> -o command` / the launched env), or point at independent evidence
 the request landed at the intended provider (a probe call, a response field, or the provider's
-own request log) — not just what the TUI prints. This does not invalidate the routing pitfall
-above (`model_provider=truefoundry` really can silently default to sonnet-200k when `model` is
-unset) — that failure mode is real and worth diagnosing when there's independent confirming
-evidence (e.g. the session was later found stuck thrashing with no forward progress, or a probe
-call confirmed the wrong endpoint). The lesson is narrower: a cosmetic pane reading alone is not
-that evidence, and should not be cited as the root cause without corroboration.
+own request log) — not just what the TUI prints. A cosmetic pane reading alone is not
+evidence of a routing failure and should not be cited as the root cause without corroboration.
 
 **Recurred a second time in a later, unrelated session** — same exact shape
 (pane showed `sonnet` + climbing context-%, reported as a real routing failure,
@@ -928,7 +917,7 @@ a print inside the real function body; if it never fires, this is the cause.
 
 ## Recipe: relaying a T2's escalated design decision to the user — plain English first, jargon on request
 
-When a supervised T2 hits its design-review round cap (or any other genuine human-decision gate) and reports back with a multi-paragraph technical writeup (competing concerns, named mechanisms, reviewer objections), do NOT relay that writeup verbatim as the first pass. Observed directly: after receiving a full technical dump on a mount-mechanism decision, Ayush asked "simplify the design decision for me" — the raw T2 report is the wrong default shape for a status update, even though it's exactly right to have in hand for follow-up detail.
+When a supervised T2 hits its design-review round cap (or any other genuine human-decision gate) and reports back with a multi-paragraph technical writeup (competing concerns, named mechanisms, reviewer objections), do NOT relay that writeup verbatim as the first pass. Observed directly: after receiving a full technical dump on a mount-mechanism decision, the user asked "simplify the design decision for me" — the raw T2 report is the wrong default shape for a status update, even though it's exactly right to have in hand for follow-up detail.
 
 Default shape when surfacing a T2 escalation:
 1. One line on what's actually done (context, not the ask).
@@ -1124,7 +1113,7 @@ rather than letting it silently fall back to plain file reads.
 
 Distinct from the documented `.envrc`-clobbers-`PYTHONPATH` issue (that's the
 TARGET repo's own direnv). This one is the SUPERVISOR's Hermes process itself:
-the shell running `terminal()` calls has `PYTHONPATH=/Users/ayush/.hermes/hermes-agent`
+the shell running `terminal()` calls has `PYTHONPATH=/Users/<name>/.hermes/hermes-agent`
 exported (Hermes's own tooling), and when you `cd` into a target repo's test dir
 and invoke `pytest`/`python` to independently verify a dispatched session's
 claimed test results, that exported var can shadow same-named packages in the

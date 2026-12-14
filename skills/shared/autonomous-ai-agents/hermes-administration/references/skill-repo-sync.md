@@ -27,7 +27,6 @@ pushed to the git repo that backs it up / is used for `skills.external_dirs`.
    grep for real key-shape patterns:
    ```
    AKIA[0-9A-Z]{16}              # AWS access key id
-   tfy_va_[A-Za-z0-9_-]{10,}     # TrueFoundry
    fw_[A-Za-z0-9]{10,}           # Fireworks
    gh[po]_[A-Za-z0-9]{10,}       # GitHub PAT
    xox[baprs]-[A-Za-z0-9-]{10,}  # Slack

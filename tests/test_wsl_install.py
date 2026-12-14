@@ -57,8 +57,15 @@ def _hermes_stub(calls: Path, state: Path) -> str:
         echo "hermes $*" >> {calls}
         mkdir -p {state}
         case "$1 $2" in
-          "cron list") [ -f {state}/cron ] && sed 's/^/  Name: /' {state}/cron; exit 0 ;;
+          "cron list") if [ -f {state}/cron ]; then
+            if grep -q '|' {state}/cron; then
+              while IFS='|' read -r id name; do printf '  %s [scheduled]\n    Name: %s\n' "$id" "$name"; done < {state}/cron
+            else
+              sed 's/^/  Name: /' {state}/cron
+            fi
+          fi; exit 0 ;;
           "cron create") while [ $# -gt 0 ]; do [ "$1" = --name ] && echo "$2" >> {state}/cron; shift; done; exit 0 ;;
+          "cron remove") [ ! -f {state}/cron ] || {{ grep -v "^$3|" {state}/cron > {state}/cron.next || true; mv {state}/cron.next {state}/cron; }}; exit 0 ;;
           "plugins list") [ -f {state}/plugins ] && sed 's/^/enabled local /' {state}/plugins; exit 0 ;;
           "plugins install") echo "${{3##*/}}" >> {state}/plugins; exit 0 ;;
           "pm install") mkdir -p "${{HERMES_HOME:-$HOME/.hermes}}/tools/$3-stub"; exit 0 ;;
@@ -98,6 +105,7 @@ class _Sandbox:
             "PATH": str(self.bin),
             "HERMES_PROC_OSRELEASE": str(tmp / "osrelease"),
             "HERMES_PROC_VERSION": str(tmp / "version"),
+            "CLAUDE_MANAGED_DIR": str(tmp / "managed-claude"),
             "LANG": "C",
             "GIT_TERMINAL_PROMPT": "0",
         }
@@ -445,6 +453,26 @@ class HostProfileStepTest(_SandboxCase):
         self.assertEqual(self.installed_watchdog(sb).read_bytes(), (_ROOT / "hosts" / "sora" / "watchdog.json").read_bytes())
         self.assertIn("hermes gateway install --if-missing", sb.calls_text())
 
+    def test_seeded_legacy_cron_is_removed_and_unrelated_job_kept(self):
+        sb = self.sandbox()
+        sb.state.mkdir()
+        (sb.state / "cron").write_text(
+            "abc12345|sora-aws-keep-hot\n"
+            "bcd23456|mac-aws-keep-hot\n"
+            "cde34567|ti-hiring-afk-supervisor\n"
+            "def45678|custom-job\n"
+        )
+        r = self.run_step(sb, wsl=False)
+        self.assertOk(r)
+        calls = sb.calls_text()
+        for job_id in ("abc12345", "bcd23456", "cde34567"):
+            self.assertIn(f"hermes cron remove {job_id}", calls)
+        self.assertNotIn("hermes cron remove def45678", calls)
+        remaining = (sb.state / "cron").read_text()
+        self.assertIn("def45678|custom-job", remaining)
+        for name in ("sora-aws-keep-hot", "mac-aws-keep-hot", "ti-hiring-afk-supervisor"):
+            self.assertNotIn(name, remaining)
+
 
 class MacHostProfileStepTest(_SandboxCase):
     """The macOS path through host-profile.sh: launchd agents, --mac cron filter and the Telegram gateway guard."""
@@ -487,6 +515,23 @@ class MacHostProfileStepTest(_SandboxCase):
         self.assertNotIn("--deliver telegram", calls)
         self.assertIn("hermes gateway install --if-missing", calls)
         self.assertNotIn("alerts via Telegram", r.stdout)
+
+    def test_seeded_legacy_launch_agents_are_unloaded_and_removed(self):
+        sb = self.sandbox(kernel="Darwin")
+        agents = sb.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        legacy = ("com.devbox.tunnel.plist", "com.ayush.excitel-location-watcher.plist")
+        for name in (*legacy, "custom.agent.plist"):
+            (agents / name).write_text("<plist/>\n")
+        sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\nexit 0\n')
+        r = self.run_mac(sb)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in legacy:
+            self.assertFalse((agents / name).exists(), name)
+            self.assertIn(f"launchctl bootout gui/", sb.calls_text())
+            self.assertIn(name.removesuffix(".plist"), sb.calls_text())
+        self.assertTrue((agents / "custom.agent.plist").exists())
+        self.assertNotIn("custom.agent", sb.calls_text())
 
     def test_mac_with_telegram_token_skips_gateway(self):
         sb = self.sandbox(kernel="Darwin")
@@ -549,6 +594,8 @@ class BootstrapTest(_SandboxCase):
     """bootstrap-wsl.sh against stub installers: apt state lives in a file, installers drop stub binaries."""
 
     def make(self) -> _Sandbox:
+        import yaml
+
         sb = self.sandbox(osrelease=WSL2_OSRELEASE)
         installed = sb.tmp / "dpkg-installed"
         installed.write_text("git\ncurl\nca-certificates\npython3\npython3-venv\njq\n")
@@ -593,11 +640,15 @@ class BootstrapTest(_SandboxCase):
         (public / "brainlift" / "SKILL.md").write_text("---\nname: brainlift\n---\n")
         sb.env.update({"WSL_DISTRO_NAME": "Ubuntu", "PUBLIC_SKILLS": str(public), "SMEM_REPO": str(sb.tmp / "no-smem"),
                        "HERMES_SKIP_PATCHES": "true", "NVM_STUB_CALLS": str(sb.calls),
-                       "HERMES_WSL_MNT": str(sb.tmp / "mnt")})
+                       "HERMES_WSL_MNT": str(sb.tmp / "mnt"),
+                       "PYTHONPATH": os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), str(Path(yaml.__file__).resolve().parent.parent))))})
         return sb
 
     def bootstrap(self, sb: _Sandbox, *args: str, extra_env=None) -> subprocess.CompletedProcess:
         return sb.run(f'bash "{_BOOTSTRAP}" {" ".join(args)}', extra_env, timeout=300)
+
+    def run_setup(self, sb: _Sandbox, extra_env=None) -> subprocess.CompletedProcess:
+        return sb.run(f'bash "{_SETUP}"', {"HERMES_SKIP_HOST_PROFILE": "true", **(extra_env or {})}, timeout=300)
 
     def existing_nvm(self, sb: _Sandbox, installed: str = "", default: str = "") -> None:
         nvm = sb.home / ".nvm"
@@ -673,6 +724,7 @@ class BootstrapTest(_SandboxCase):
         expected_skills = (
             "autonomous-ai-agents/tier1-suborchestration",
             "autonomous-ai-agents/tier2-orchestration",
+            "autonomous-ai-agents/hermes-administration",
             "software-development/design",
             "software-development/pr-verification-audits",
             "github/github-pr-workflow",
@@ -685,6 +737,11 @@ class BootstrapTest(_SandboxCase):
             self.assertTrue((hermes / "skills" / rel / "SKILL.md").is_file(), rel)
 
         forbidden = re.compile(r"trilogy|truefoundry|ticoons|ti-hiring|devfactory|promptlens|excitel|saml2aws", re.I)
+        launch_reference = hermes / "skills" / "autonomous-ai-agents" / "hermes-administration" / "references" / "hermes-session-cli-launch.md"
+        self.assertTrue(launch_reference.is_file())
+        launch_text = launch_reference.read_text()
+        self.assertIn("hermes chat -s", launch_text)
+        self.assertIsNone(forbidden.search(launch_text))
         for _ in range(2):
             for skills_root in (hermes / "skills", sb.home / ".claude" / "skills"):
                 for path in skills_root.rglob("*"):
@@ -710,6 +767,163 @@ class BootstrapTest(_SandboxCase):
                 self.assertIsNone(forbidden.search(str(path.relative_to(_ROOT))), path)
                 self.assertIsNone(forbidden.search(path.read_text(errors="replace")), path)
         self.assertFalse((_ROOT / "hosts" / "mac" / "launchd" / "com.devbox.tunnel.plist").exists())
+
+    def test_existing_config_upgrade_removes_only_legacy_provider_entries(self):
+        import yaml
+
+        sb = self.make()
+        sb.stub_hermes()
+        hermes = sb.home / ".hermes"
+        hermes.mkdir()
+        legacy = {
+            "model": {
+                "provider": "fireworks",
+                "default": "accounts/fireworks/models/kimi-k3p1-pro",
+                "base_url": "https://api.fireworks.ai/inference/v1",
+                "aliases": {
+                    "argon": "truefoundry/gemini-group/gemini-4-argon",
+                    "custom": "custom/custom-model",
+                },
+            },
+            "providers": {
+                "truefoundry": {"api": "https://gateway.example.com"},
+                "truefoundry-gpt6": {"api": "https://gateway.example.com"},
+                "fireworks": {"models": {}},
+                "custom": {"api": "https://custom.example.com"},
+            },
+            "fallback_providers": [
+                {"provider": "truefoundry", "model": "legacy"},
+                {"provider": "custom", "model": "keep"},
+            ],
+            "auxiliary": {
+                "background_review": {
+                    "provider": "fireworks",
+                    "model": "accounts/fireworks/models/kimi-k3p1-pro",
+                    "fallback_chain": [
+                        {"provider": "truefoundry", "model": "legacy"},
+                        {"provider": "custom", "model": "keep"},
+                    ],
+                },
+            },
+            "model_overrides": {"truefoundry": {"legacy": {}}, "custom": {"keep": {}}},
+            "hooks": {
+                "post_tool_call": [
+                    {"command": "~/.hermes/agent-hooks/aws-token-refresh.sh", "matcher": "^terminal$"},
+                    {"command": "~/.hermes/agent-hooks/custom.sh", "matcher": "^custom$"},
+                ],
+                "subagent_stop": [{"command": "~/.hermes/agent-hooks/subagent-ledger.py"}],
+            },
+            "custom_setting": {"keep": True},
+        }
+        config = hermes / "config.yaml"
+        config.write_text(yaml.safe_dump(legacy, sort_keys=False))
+        result = self.run_setup(sb)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        migrated = yaml.safe_load(config.read_text())
+        self.assertEqual(migrated["model"]["provider"], "fireworks")
+        self.assertEqual(migrated["model"]["default"], "accounts/fireworks/models/kimi-k3p1-pro")
+        self.assertEqual(migrated["model"]["aliases"], {"custom": "custom/custom-model"})
+        self.assertEqual(set(migrated["providers"]), {"fireworks", "custom"})
+        self.assertEqual(migrated["fallback_providers"], [{"provider": "custom", "model": "keep"}])
+        self.assertEqual(
+            migrated["auxiliary"]["background_review"]["fallback_chain"],
+            [{"provider": "custom", "model": "keep"}],
+        )
+        self.assertEqual(migrated["model_overrides"], {"custom": {"keep": {}}})
+        self.assertEqual(migrated["hooks"]["post_tool_call"], [{"command": "~/.hermes/agent-hooks/custom.sh", "matcher": "^custom$"}])
+        self.assertEqual(migrated["hooks"]["subagent_stop"], legacy["hooks"]["subagent_stop"])
+        self.assertEqual(migrated["custom_setting"], {"keep": True})
+        first = config.read_bytes()
+        rerun = self.run_setup(sb)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout[-3000:] + rerun.stderr[-3000:])
+        self.assertEqual(config.read_bytes(), first)
+
+    def test_seeded_managed_hook_is_uninstalled_without_touching_other_settings(self):
+        sb = self.make()
+        managed = Path(sb.env["CLAUDE_MANAGED_DIR"])
+        hooks = managed / "hooks"
+        hooks.mkdir(parents=True)
+        legacy_hook = hooks / "block-truefoundry.sh"
+        legacy_hook.write_text("legacy managed hook\n")
+        (hooks / "custom.sh").write_text("custom hook\n")
+        settings = managed / "managed-settings.json"
+        settings.write_text(json.dumps({
+            "statusLine": {"command": "custom-status"},
+            "hooks": {
+                "UserPromptSubmit": [
+                    {"hooks": [{"type": "command", "command": str(legacy_hook)}]},
+                    {"hooks": [{"type": "command", "command": str(hooks / "custom.sh")}]},
+                ],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "custom-guard"}]}],
+            },
+        }))
+        result = self.run_setup(sb)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertEqual((hooks / "custom.sh").read_text(), "custom hook\n")
+        migrated = json.loads(settings.read_text())
+        self.assertEqual(migrated["statusLine"], {"command": "custom-status"})
+        self.assertEqual(len(migrated["hooks"]["UserPromptSubmit"]), 1)
+        self.assertEqual(migrated["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], str(hooks / "custom.sh"))
+        self.assertEqual(migrated["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "custom-guard")
+
+    def test_seeded_legacy_managed_files_are_removed_on_rerun(self):
+        sb = self.make()
+        hermes = sb.home / ".hermes"
+        legacy_skills = (
+            "trilogy-operations",
+            "ti-hiring-operations",
+            "ticoons",
+            "ticoons-revenue",
+            "devops/devfactory-operations",
+            "devops/aws-devfactory-operations",
+        )
+        for rel in legacy_skills:
+            path = hermes / "skills" / rel
+            if rel == "trilogy-operations":
+                target = sb.tmp / "legacy-skill-target"
+                target.mkdir()
+                (target / "SKILL.md").write_text("legacy\n")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target, target_is_directory=True)
+            else:
+                path.mkdir(parents=True)
+                (path / "SKILL.md").write_text("legacy\n")
+        legacy_files = (
+            "scripts/trilogy-aws-key.py",
+            "scripts/aws-creds-refresh.sh",
+            "scripts/aws-creds-refresh-linux.sh",
+            "scripts/aws-keep-hot.sh",
+            "scripts/aws-keep-hot-linux.sh",
+            "scripts/aws-token-refresh-hook.sh",
+            "scripts/excitel-location-watcher.sh",
+            "scripts/ti-concern-watcher-loop.sh",
+            "scripts/ti-concern-watcher.py",
+            "agent-hooks/aws-token-refresh.sh",
+        )
+        for rel in legacy_files:
+            path = hermes / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("legacy\n")
+        local_bin = sb.home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        (local_bin / "ti-hiring-admin.sh").write_text("legacy\n")
+        for rel in ("skills/custom/SKILL.md", "scripts/custom.py", "agent-hooks/custom.sh"):
+            path = hermes / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("keep\n")
+        (local_bin / "custom").write_text("keep\n")
+
+        result = self.run_setup(sb)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        for rel in legacy_skills:
+            self.assertFalse(os.path.lexists(hermes / "skills" / rel), rel)
+        for rel in legacy_files:
+            self.assertFalse((hermes / rel).exists(), rel)
+        self.assertFalse((local_bin / "ti-hiring-admin.sh").exists())
+        for rel in ("skills/custom/SKILL.md", "scripts/custom.py", "agent-hooks/custom.sh"):
+            self.assertEqual((hermes / rel).read_text(), "keep\n")
+        self.assertEqual((local_bin / "custom").read_text(), "keep\n")
 
     def test_seeded_real_k3_directories_are_preserved_and_converted_to_links(self):
         sb = self.make()

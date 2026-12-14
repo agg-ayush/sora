@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Host-profile helpers for devbox/host-profile.sh (cron jobs + config overrides).
 
-Install-if-absent only: existing jobs and existing configs are never touched.
+Install-if-absent except for exact legacy cron removals; existing configs are never touched.
 
   host_profile.py cron <hosts/<profile>/cron-jobs.json> [--mac]
+  host_profile.py remove-cron <name>...
   host_profile.py overrides <config.yaml> <config-overrides.yaml> [--mac]
   host_profile.py watchdog <hosts/<profile>/watchdog.json> <dest> <repo dir>
   host_profile.py watchdog-check <installed watchdog.json>
@@ -33,6 +34,33 @@ def hermes_bin() -> str:
 def existing_job_names(run=subprocess.run) -> set[str]:
     out = run([hermes_bin(), "cron", "list", "--all"], capture_output=True, text=True, timeout=120)
     return set(re.findall(r"^\s*Name:\s+(.+?)\s*$", out.stdout or "", re.M))
+
+
+def remove_cron_jobs(names: set[str], run=subprocess.run) -> int:
+    listed = run([hermes_bin(), "cron", "list", "--all"], capture_output=True, text=True, timeout=120)
+    if listed.returncode != 0:
+        log(f"WARNING: could not list legacy cron jobs: {(listed.stderr or listed.stdout or '').strip()[-200:]}")
+        return 0
+    jobs = []
+    current = None
+    for line in (listed.stdout or "").splitlines():
+        match = re.match(r"^\s{2}(\w{8,})\s+\[\w+\]\s*$", line)
+        if match:
+            current = {"id": match.group(1)}
+            jobs.append(current)
+            continue
+        match = re.match(r"^\s+Name:\s+(.+?)\s*$", line)
+        if current is not None and match:
+            current["name"] = match.group(1)
+    for job in jobs:
+        if job.get("name") not in names:
+            continue
+        result = run([hermes_bin(), "cron", "remove", job["id"]], capture_output=True, text=True, timeout=120)
+        if result.returncode == 0:
+            log(f"removed legacy cron {job['name']}")
+        else:
+            log(f"WARNING: could not remove legacy cron {job['name']}: {(result.stderr or result.stdout or '').strip()[-200:]}")
+    return 0
 
 
 def _expand(text: str) -> str:
@@ -156,6 +184,8 @@ def main(argv: list[str]) -> int:
     pos = [a for a in argv[1:] if not a.startswith("--")]
     if pos[0] == "cron":
         return install_cron_jobs(Path(pos[1]), is_mac)
+    if pos[0] == "remove-cron":
+        return remove_cron_jobs(set(pos[1:]))
     if pos[0] == "overrides":
         return apply_overrides(Path(pos[1]), Path(pos[2]), is_mac)
     if pos[0] == "watchdog":

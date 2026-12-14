@@ -156,7 +156,7 @@ Use the relevant rule below when administering Hermes; verify version-sensitive 
   and a direct read-only SQLite query; do not restart the host or gateway
   for it unless the stall persists and the user asks.
 - When `config.yaml` was copied between hosts, grep it for the other host's
-  home prefix (`/Users/ayush` on Linux, `/home/ubuntu` on Mac): hook
+  home prefix (`/Users/<name>` on macOS, `/home/<name>` on Linux): hook
   `command:` entries and script paths are absolute, so a copied path fails
   silently as "command not found" in the hook log. Fix the path on that
   host only, `bash -n` the target script, and note the change takes effect

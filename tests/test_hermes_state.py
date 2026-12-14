@@ -1458,6 +1458,44 @@ class RewriteUnitTest(unittest.TestCase):
 
 
 class RestoreScriptsTest(RestoreBase):
+    def test_pre_cleanup_bundle_does_not_recreate_company_managed_paths(self):
+        sb = self.sb
+        legacy_scripts = (
+            "scripts/trilogy-aws-key.py",
+            "scripts/aws-creds-refresh.sh",
+            "scripts/aws-creds-refresh-linux.sh",
+            "scripts/aws-keep-hot.sh",
+            "scripts/aws-keep-hot-linux.sh",
+            "scripts/aws-token-refresh-hook.sh",
+            "scripts/excitel-location-watcher.sh",
+            "scripts/ti-concern-watcher-loop.sh",
+            "scripts/ti-concern-watcher.py",
+            "agent-hooks/aws-token-refresh.sh",
+        )
+        legacy_skills = (
+            "skills/trilogy-operations",
+            "skills/ti-hiring-operations",
+            "skills/ticoons",
+            "skills/ticoons-revenue",
+            "skills/devops/devfactory-operations",
+            "skills/devops/aws-devfactory-operations",
+        )
+        b = Bundle(source_home=str(sb.home))
+        b.dir("hermes/scripts")
+        for rel in legacy_scripts:
+            b.file(f"hermes/{rel}", "legacy")
+        for rel in legacy_skills:
+            b.dir(f"hermes/{rel}").file(f"hermes/{rel}/SKILL.md", "legacy")
+        b.dir("hermes/skills/custom").file("hermes/skills/custom/SKILL.md", "keep")
+        b.file("hermes/scripts/mine.sh", "keep")
+        b.write(self.F)
+        code, out, err = self.restore()
+        self.assertEqual(code, 0, out + err)
+        for rel in (*legacy_scripts, *legacy_skills):
+            self.assertFalse(os.path.lexists(sb.hermes / rel), rel)
+        self.assertEqual((sb.hermes / "skills/custom/SKILL.md").read_text(), "keep")
+        self.assertEqual((sb.hermes / "scripts/mine.sh").read_text(), "keep")
+
     def test_restore_skip_covers_repo_script_in_restore(self):
         sb = self.sb
         self.put("hermes", "scripts/orphan-reaper.py", "dest-version")

@@ -187,6 +187,15 @@ restore_skip:
   - {root: hermes, match: "scripts/auth-canary-relay.py"}
   - {root: hermes, match: "scripts/auth-canary.py"}
   - {root: hermes, match: "scripts/auto_complete_merged.py"}
+  - {root: hermes, match: "scripts/trilogy-aws-key.py"}
+  - {root: hermes, match: "scripts/aws-creds-refresh.sh"}
+  - {root: hermes, match: "scripts/aws-creds-refresh-linux.sh"}
+  - {root: hermes, match: "scripts/aws-keep-hot.sh"}
+  - {root: hermes, match: "scripts/aws-keep-hot-linux.sh"}
+  - {root: hermes, match: "scripts/aws-token-refresh-hook.sh"}
+  - {root: hermes, match: "scripts/excitel-location-watcher.sh"}
+  - {root: hermes, match: "scripts/ti-concern-watcher-loop.sh"}
+  - {root: hermes, match: "scripts/ti-concern-watcher.py"}
   - {root: hermes, match: "scripts/deny-guard.sh"}
   - {root: hermes, match: "scripts/error-journal.py"}
   - {root: hermes, match: "scripts/hermes-hygiene.py"}
@@ -213,6 +222,12 @@ restore_skip:
   - {root: hermes, match: "scripts/publish.py"}
   - {root: hermes, match: "scripts/rewrites.txt"}
   - {root: hermes, match: "agent-hooks/**"}
+  - {root: hermes, match: "skills/trilogy-operations/**"}
+  - {root: hermes, match: "skills/ti-hiring-operations/**"}
+  - {root: hermes, match: "skills/ticoons/**"}
+  - {root: hermes, match: "skills/ticoons-revenue/**"}
+  - {root: hermes, match: "skills/devops/devfactory-operations/**"}
+  - {root: hermes, match: "skills/devops/aws-devfactory-operations/**"}
   - {root: hermes, match: "plugins/claude-orchestrate"}
   - {root: hermes, match: "plugins/claude-orchestrate/**"}
   # Keep legacy symlink exclusions for bundles created from that config path.

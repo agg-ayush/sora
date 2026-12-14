@@ -32,9 +32,15 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         self.workdir = self.artifact_dir / "repo"
         self.workdir.mkdir()
         self.captured = []
+        self.direct_probe_error = False
 
     def _fake_run(self, cmd, timeout=None):
         self.captured.append(cmd)
+        if cmd[:1] == ["env"] and "claude" in cmd:
+            if self.direct_probe_error:
+                return subprocess.CompletedProcess(cmd, 1, "", "direct route unavailable")
+            stdout = json.dumps({"type": "result", "is_error": False, "result": "PONG"})
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     def _start(self, env=None, **overrides):
@@ -57,6 +63,28 @@ class ClaudeRouteGuardTest(unittest.TestCase):
 
     def _launch_cmds(self):
         return [c for c in self.captured if c[:3] == ["tmux", "new-session", "-d"]]
+
+    def _composed_launch_env(self, ambient):
+        capture = self.artifact_dir / "launch-env.json"
+        fake_bin = self.artifact_dir / "fake-bin"
+        fake_bin.mkdir(exist_ok=True)
+        fake_claude = fake_bin / "claude"
+        fake_claude.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os\n"
+            f"from pathlib import Path\nPath({str(capture)!r}).write_text(json.dumps(dict(os.environ)))\n"
+        )
+        fake_claude.chmod(fake_claude.stat().st_mode | stat.S_IXUSR)
+        command = self._launch_cmds()[0][-1]
+        result = subprocess.run(
+            ["bash", "-c", command],
+            env={"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(self.workdir), **ambient},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(capture.read_text())
 
     def _try_lock_file(self, path):
         fh = path.open("a+b")
@@ -130,6 +158,52 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         self.assertIn(f"ANTHROPIC_MODEL={claude_orchestrate.FIREWORKS_MODEL}", cmd)
         self.assertNotIn("truefoundry.cloud", cmd)
 
+    def test_anthropic_route_uses_normal_login_without_fireworks_key(self):
+        res = self._start(model_provider="anthropic", env={"FIREWORKS_API_KEY": ""})
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(len(self._launch_cmds()), 1)
+        cmd = self._launch_cmds()[0][-1]
+        self.assertNotIn("export CLAUDE_CONFIG_DIR=", cmd)
+        self.assertNotIn(f"ANTHROPIC_BASE_URL={claude_orchestrate.FIREWORKS_BASE_URL}", cmd)
+        meta = json.loads((self.artifact_dir / "meta.json").read_text())
+        self.assertEqual(meta["model_provider"], "anthropic")
+        env = self._composed_launch_env({
+            "ANTHROPIC_BASE_URL": "https://gateway.example.com",
+            "ANTHROPIC_AUTH_TOKEN": "ambient-token",
+            "ANTHROPIC_API_KEY": "ambient-key",
+            "ANTHROPIC_CUSTOM_HEADERS": "x-route: ambient",
+            "CLAUDE_CODE_OAUTH_TOKEN": "ambient-oauth",
+            "CLAUDE_CONFIG_DIR": "/tmp/other-claude-config",
+        })
+        for name in (
+            "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+            "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR",
+        ):
+            self.assertNotIn(name, env, name)
+
+    def test_auto_direct_first_without_fireworks_key(self):
+        res = self._start(model_provider="auto", env={"FIREWORKS_API_KEY": ""})
+        self.assertTrue(res.get("ok"), res)
+        meta = json.loads((self.artifact_dir / "meta.json").read_text())
+        self.assertEqual(meta["model_provider"], "anthropic")
+        self.assertEqual(meta["requested_model_provider"], "auto")
+        self.assertFalse(meta["route_fallback"])
+        probe = next(c for c in self.captured if c[:1] == ["env"] and "claude" in c)
+        self.assertIn("CLAUDE_CONFIG_DIR", probe)
+        self.assertNotIn("export CLAUDE_CONFIG_DIR=", self._launch_cmds()[0][-1])
+
+    def test_auto_falls_back_to_fireworks_after_direct_failure(self):
+        self.direct_probe_error = True
+        res = self._start(model_provider="auto", env={"FIREWORKS_API_KEY": "DUMMY_FW"})
+        self.assertTrue(res.get("ok"), res)
+        meta = json.loads((self.artifact_dir / "meta.json").read_text())
+        self.assertEqual(meta["model_provider"], "fireworks")
+        self.assertEqual(meta["requested_model_provider"], "auto")
+        self.assertTrue(meta["route_fallback"])
+        cmd = self._launch_cmds()[0][-1]
+        self.assertIn(f"ANTHROPIC_BASE_URL={claude_orchestrate.FIREWORKS_BASE_URL}", cmd)
+        self.assertIn(f"ANTHROPIC_MODEL={claude_orchestrate.FIREWORKS_MODEL}", cmd)
+
     def test_fireworks_preseeds_isolated_session_dialog_state(self):
         res = self._start(model_provider="fireworks")
         self.assertTrue(res.get("ok"), res)
@@ -161,6 +235,20 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         self.assertNotIn("x-legacy-api-key: SECRET", cmd)
         self.assertNotIn("OLD_BACKUP", cmd)
         self.assertNotIn("OLDER_BACKUP", cmd)
+
+    def test_fireworks_composed_environment_scrubs_legacy_provider_keys(self):
+        res = self._start(env={
+            "TFY_API_KEY": "legacy-secret",
+            "TRUEFOUNDRY_API_KEY": "legacy-secret-2",
+        })
+        self.assertTrue(res.get("ok"), res)
+        env = self._composed_launch_env({
+            "TFY_API_KEY": "legacy-secret",
+            "TRUEFOUNDRY_API_KEY": "legacy-secret-2",
+        })
+        self.assertNotIn("TFY_API_KEY", env)
+        self.assertNotIn("TRUEFOUNDRY_API_KEY", env)
+        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "DUMMY_FW")
 
     def test_codex_fireworks_is_rejected_without_artifacts(self):
         res = self._start(executor="codex", model="gpt-5", model_provider="fireworks")

@@ -168,6 +168,39 @@ def _check_available() -> bool:
 
 FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference"
 FIREWORKS_MODEL = "accounts/fireworks/models/kimi-k3p1-pro"
+DIRECT_ROUTE_ENV_VARS = (
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+    "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY_BACKUP", "BACKUP_ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY", "TFY_API_KEY", "TRUEFOUNDRY_API_KEY", "FIREWORKS_API_KEY",
+)
+
+
+def _probe_direct_claude(model: str | None) -> str | None:
+    cmd = ["env"]
+    for name in DIRECT_ROUTE_ENV_VARS:
+        cmd.extend(["-u", name])
+    cmd.extend(["claude", "--output-format", "json", "--max-turns", "1", "--tools", ""])
+    if model:
+        cmd.extend(["--model", model])
+    cmd.extend(["-p", "Reply exactly PONG."])
+    try:
+        probe = _run(cmd, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"direct Claude route failed: {type(exc).__name__}"
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout or "probe exited unsuccessfully").strip()
+        return f"direct Claude route failed: {detail[:500]}"
+    try:
+        payload = json.loads(probe.stdout)
+    except (TypeError, ValueError) as exc:
+        return f"direct Claude route returned invalid probe output: {exc}"
+    if not isinstance(payload, dict) or payload.get("type") != "result" or payload.get("is_error"):
+        return "direct Claude route returned an unsuccessful probe result"
+    return None
 
 
 def _read_k3_state(k3_config: Path) -> tuple[dict | None, str | None]:
@@ -830,16 +863,32 @@ def _start_session(args: dict) -> dict:
         return {"ok": False, "error": "task_id, prompt, and workdir are required"}
     if executor not in {"claude", "codex"}:
         return {"ok": False, "error": f"invalid executor: {executor!r} (must be 'claude' or 'codex')"}
-    if executor == "claude" and model_provider != "fireworks":
-        return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (must be 'fireworks')"}
+    if executor == "claude" and model_provider not in {"auto", "anthropic", "fireworks"}:
+        return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (must be 'auto', 'anthropic' or 'fireworks')"}
     if executor == "codex" and model_provider == "fireworks":
         return {"ok": False, "error": "model_provider=fireworks is not supported for executor=codex"}
     if executor == "codex" and model_provider:
         return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (omit it for executor=codex)"}
-    if executor == "claude" and model not in {None, "k3p1", FIREWORKS_MODEL}:
+    if executor == "claude" and model_provider == "fireworks" and model not in {None, "k3p1", FIREWORKS_MODEL}:
         return {"ok": False, "error": f"model {model!r} is not supported for executor=claude with model_provider=fireworks"}
+    if executor == "claude" and model_provider in {"auto", "anthropic"} and model in {"k3p1", FIREWORKS_MODEL}:
+        return {"ok": False, "error": f"model {model!r} is a Fireworks model; use model_provider=fireworks"}
     if effort and effort not in {"low", "medium", "high", "xhigh", "max"}:
         return {"ok": False, "error": f"invalid effort: {effort!r}"}
+    if _session_exists(task_id):
+        return {"ok": False, "error": f"tmux session '{task_id}' already exists"}
+
+    route_fallback = False
+    if executor == "claude" and model_provider in {"auto", "anthropic"}:
+        probe_error = _probe_direct_claude(model)
+        if probe_error:
+            if model_provider == "anthropic" or model:
+                return {"ok": False, "error": probe_error}
+            model_provider = "fireworks"
+            route_fallback = True
+        else:
+            model_provider = "anthropic"
+
     fireworks_key = ""
     k3_config = None
     if executor == "claude" and model_provider == "fireworks":
@@ -850,8 +899,6 @@ def _start_session(args: dict) -> dict:
         _state, error = _read_k3_state(k3_config)
         if error:
             return {"ok": False, "error": error}
-    if _session_exists(task_id):
-        return {"ok": False, "error": f"tmux session '{task_id}' already exists"}
 
     worktree_path = (Path(workdir).parent / WORKTREES_DIRNAME / worktree) if worktree else None
     rundir = str(worktree_path.resolve()) if worktree_path else workdir
@@ -935,6 +982,8 @@ def _start_session(args: dict) -> dict:
                 "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": stop_gate_cmd, "timeout": 15}]}],
             }
         }
+        if model_provider == "anthropic":
+            session_settings["switchModelsOnFlag"] = False
         deny_settings.write_text(json.dumps(session_settings), "utf-8")
         exec_cmd += f" --settings {shlex.quote(str(deny_settings))}"
         # Secret-scrub: pop credentials from the child env so a Bash-equipped
@@ -942,7 +991,7 @@ def _start_session(args: dict) -> dict:
         # on the agent's behalf). NOTE: do NOT scrub FIREWORKS_API_KEY — the
         # fireworks path needs it (exported as ANTHROPIC_AUTH_TOKEN).
         env_scrub = " ".join(
-            f"unset {k}" for k in ("GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+            f"unset {k}" for k in ("GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "TFY_API_KEY", "TRUEFOUNDRY_API_KEY")
         )
         if model_provider == "fireworks":
             # Route this session to Kimi K3.1 Pro on Fireworks' Anthropic-compatible
@@ -968,6 +1017,13 @@ def _start_session(args: dict) -> dict:
                 "unset ANTHROPIC_API_KEY_BACKUP BACKUP_ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS && "
                 f"{env_scrub} && "
                 f"{k3_exports}"
+                f"{exec_cmd} {shlex.quote(full_prompt)}"
+            )
+        elif model_provider == "anthropic":
+            direct_unset = "unset " + " ".join(DIRECT_ROUTE_ENV_VARS)
+            shell_cmd = (
+                f"cd {shlex.quote(Path(rundir).as_posix())} && "
+                f"{direct_unset} && {env_scrub} && "
                 f"{exec_cmd} {shlex.quote(full_prompt)}"
             )
     launch_args = ["tmux", "new-session", "-d", "-s", task_id, "-x", "160", "-y", "50", shell_cmd]
@@ -1022,9 +1078,11 @@ def _start_session(args: dict) -> dict:
         "worktree": worktree,
         "worktree_path": worktree_path.as_posix() if worktree_path else None,
         "executor": executor,
-        "model": FIREWORKS_MODEL if executor == "claude" else model,
+        "model": FIREWORKS_MODEL if model_provider == "fireworks" else model,
         "effort": effort,
         "model_provider": model_provider if executor == "claude" else None,
+        "requested_model_provider": str(requested_provider).strip().lower() if requested_provider else None,
+        "route_fallback": route_fallback,
         "created_at": time.time(),
         "phase": "1",  # T2 lifecycle: 1 (setup) → 1b (design, optional) → 2 (implement) → 3 (gate) → 4 (PR) → 5 (cleanup)
     }
@@ -1927,11 +1985,13 @@ CLAUDE_ORCHESTRATE_SCHEMA = {
             },
             "model_provider": {
                 "type": "string",
-                "enum": ["fireworks"],
+                "enum": ["auto", "anthropic", "fireworks"],
                 "description": (
-                    "Backend routing for the claude executor (start; default and only value fireworks). "
-                    "Uses Kimi K3.1 Pro via Fireworks' Anthropic-compatible endpoint and an isolated "
-                    "CLAUDE_CONFIG_DIR. Omit for codex."
+                    "Backend routing for the claude executor (start; default fireworks). "
+                    "auto probes the normal logged-in Claude Code config and falls back to Fireworks "
+                    "when that direct route fails with no model pinned; anthropic uses the normal config "
+                    "without fallback; fireworks uses Kimi K3.1 Pro in an isolated CLAUDE_CONFIG_DIR. "
+                    "Omit for codex."
                 ),
             },
             "effort": {
