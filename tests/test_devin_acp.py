@@ -57,6 +57,12 @@ for line in sys.stdin:
     elif method == "session/new":
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": "devin-cloud-1" if cloud else "devin-local-1"}})
     elif method == "session/load":
+        load_error_once = os.environ.get("FAKE_ACP_LOAD_ERROR_ONCE")
+        if load_error_once and not os.path.exists(load_error_once):
+            with open(load_error_once, "w", encoding="utf-8") as fh:
+                fh.write("failed\n")
+            send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": "load rejected by test"}})
+            continue
         if os.environ.get("FAKE_ACP_REPLAY_HISTORY"):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": message["params"]["sessionId"],
@@ -279,6 +285,23 @@ class DevinACPTest(unittest.TestCase):
         self.assertEqual(len(completions), 1)
         self.assertEqual(completions[0]["params"]["status"], "interrupted")
         self.assertEqual(completions[0]["params"]["stop_reason"], "supervisor_restarted")
+
+    def test_terminal_load_error_is_preserved_without_retry(self):
+        task_id = self.start()
+        self.assertEqual(self.call("wait", task_id=task_id, timeout=3)["state"], "idle")
+        worker = devin_orchestrate._WORKERS[task_id]
+        worker.process.terminate()
+        worker.thread.join(timeout=2)
+        with patch.dict(os.environ, {"FAKE_ACP_LOAD_ERROR_ONCE": str(self.root / "load-error-once")}):
+            first = self.call("wait", task_id=task_id, timeout=3)
+            second = self.call("wait", task_id=task_id, timeout=3)
+        for result in (first, second):
+            self.assertFalse(result.get("ok"), result)
+            self.assertEqual(result.get("state"), "error", result)
+            self.assertIn("session/load failed (-32002): load rejected by test", result.get("error", ""))
+        self.assertEqual(first["error"], second["error"])
+        requests = self.log_entries("request")
+        self.assertEqual(len([entry for entry in requests if entry.get("method") == "session/load"]), 1)
 
     def test_explicit_cloud_selection(self):
         task_id = self.start(cloud=True)
