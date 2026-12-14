@@ -40,7 +40,7 @@ def remove_cron_jobs(names: set[str], run=subprocess.run) -> int:
     listed = run([hermes_bin(), "cron", "list", "--all"], capture_output=True, text=True, timeout=120)
     if listed.returncode != 0:
         log(f"WARNING: could not list legacy cron jobs: {(listed.stderr or listed.stdout or '').strip()[-200:]}")
-        return 0
+        return 1
     jobs = []
     current = None
     for line in (listed.stdout or "").splitlines():
@@ -52,6 +52,7 @@ def remove_cron_jobs(names: set[str], run=subprocess.run) -> int:
         match = re.match(r"^\s+Name:\s+(.+?)\s*$", line)
         if current is not None and match:
             current["name"] = match.group(1)
+    failed = False
     for job in jobs:
         if job.get("name") not in names:
             continue
@@ -60,7 +61,8 @@ def remove_cron_jobs(names: set[str], run=subprocess.run) -> int:
             log(f"removed legacy cron {job['name']}")
         else:
             log(f"WARNING: could not remove legacy cron {job['name']}: {(result.stderr or result.stdout or '').strip()[-200:]}")
-    return 0
+            failed = True
+    return int(failed)
 
 
 def _expand(text: str) -> str:

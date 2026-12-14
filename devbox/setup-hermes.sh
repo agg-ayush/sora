@@ -208,8 +208,8 @@ remove_legacy_managed_hook() {
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       elevate=(sudo -n)
     else
-      log "WARNING: $CLAUDE_MANAGED_DIR is not writable; legacy managed hook not removed"
-      return 0
+      log "ERROR: $CLAUDE_MANAGED_DIR is not writable; legacy managed hook not removed"
+      return 1
     fi
   fi
   "${elevate[@]}" python3 - "$CLAUDE_MANAGED_DIR" <<'PY'
@@ -222,22 +222,58 @@ import tempfile
 root = Path(sys.argv[1])
 hook = root / "hooks" / "block-truefoundry.sh"
 settings_path = root / "managed-settings.json"
+owned_commands = {str(hook), f'"{hook}"'}
 settings = None
 changed = False
+
+
+def is_owned(value):
+    return isinstance(value, dict) and value.get("command", "").strip() in owned_commands
+
+
+def contains_owned(value):
+    if is_owned(value):
+        return True
+    if isinstance(value, dict):
+        return any(contains_owned(item) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_owned(item) for item in value)
+    return False
+
+
 if settings_path.exists():
     settings = json.loads(settings_path.read_text())
     hooks = settings.get("hooks", {})
     if isinstance(hooks, dict):
         for event, entries in list(hooks.items()):
-            kept = [entry for entry in entries if "block-truefoundry" not in json.dumps(entry)]
-            if len(kept) != len(entries):
+            if not isinstance(entries, list):
+                continue
+            kept = []
+            event_changed = False
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                    kept.append(entry)
+                    continue
+                kept_commands = [command for command in entry["hooks"] if not is_owned(command)]
+                if len(kept_commands) == len(entry["hooks"]):
+                    kept.append(entry)
+                    continue
                 changed = True
-                if kept:
-                    hooks[event] = kept
-                else:
-                    del hooks[event]
+                event_changed = True
+                if kept_commands:
+                    entry = dict(entry)
+                    entry["hooks"] = kept_commands
+                    kept.append(entry)
+            if not event_changed:
+                continue
+            if kept:
+                hooks[event] = kept
+            else:
+                del hooks[event]
         if not hooks:
             settings.pop("hooks", None)
+    if contains_owned(settings.get("hooks", {})):
+        raise SystemExit("legacy managed hook entry has an unsupported shape")
 if changed:
     fd, tmp = tempfile.mkstemp(dir=root, prefix=".managed-settings.", text=True)
     try:
@@ -252,11 +288,13 @@ if changed:
 if hook.exists() or hook.is_symlink():
     hook.unlink()
     changed = True
+if hook.exists() or hook.is_symlink() or contains_owned(settings.get("hooks", {}) if settings else {}):
+    raise SystemExit("legacy managed hook cleanup is incomplete")
 if changed:
     print("[setup-hermes] removed legacy managed provider hook")
 PY
 }
-remove_legacy_managed_hook || log "WARNING: legacy managed hook cleanup failed"
+remove_legacy_managed_hook
 
 # 2. Sidelined CLI tools: ruff, oxlint, smem
 if ! command -v ruff >/dev/null 2>&1; then
@@ -385,14 +423,29 @@ _migrate_base_oauth_patch() {
   rm -f "$patch"
 }
 
+_legacy_tool_id_rewrite_active() {
+  grep -qF 'tool_id.split("__thought__", 1)[0]' \
+    "$HERMES_AGENT_DIR/agent/anthropic_message_convert.py" 2>/dev/null
+}
+
 _reverse_removed_tool_id_patch() {
   local deletion_commit patch file
   deletion_commit="$(git -C "$REPO_DIR" log --diff-filter=D -1 --format=%H -- patches/truefoundry-tool-id.patch)"
-  [ -n "$deletion_commit" ] || return 0
+  if [ -z "$deletion_commit" ]; then
+    if _legacy_tool_id_rewrite_active; then
+      log "ERROR: legacy tool-ID rewrite is active but its removal patch is unavailable in this checkout"
+      return 1
+    fi
+    return 0
+  fi
   mkdir -p "$HERMES_HOME/cache"
   patch="$(mktemp "$HERMES_HOME/cache/removed-tool-id-patch.XXXXXX")"
   if ! git -C "$REPO_DIR" show "$deletion_commit^:patches/truefoundry-tool-id.patch" > "$patch" 2>/dev/null; then
     rm -f "$patch"
+    if _legacy_tool_id_rewrite_active; then
+      log "ERROR: legacy tool-ID rewrite is active but its removal patch is unavailable in this checkout"
+      return 1
+    fi
     return 0
   fi
   while IFS= read -r file; do
@@ -683,6 +736,11 @@ if isinstance(providers, dict):
         if name in providers:
             del providers[name]
             changed = True
+
+mcp_servers = config.get("mcp_servers")
+if isinstance(mcp_servers, dict) and "ticoons" in mcp_servers:
+    del mcp_servers["ticoons"]
+    changed = True
 
 model = config.get("model")
 if isinstance(model, dict):

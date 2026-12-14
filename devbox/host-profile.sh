@@ -40,10 +40,12 @@ if [ "$HOST_PROFILE" = mac ] && command -v launchctl >/dev/null 2>&1; then
   AGENT_DIR="$HOME/Library/LaunchAgents"
   for legacy_agent in com.devbox.tunnel com.ayush.excitel-location-watcher; do
     if [ -e "$AGENT_DIR/$legacy_agent.plist" ] || [ -L "$AGENT_DIR/$legacy_agent.plist" ]; then
-      launchctl bootout "gui/$(id -u)/$legacy_agent" 2>/dev/null \
-        || log "WARNING: could not unload $legacy_agent; removing its plist"
-      rm -f -- "$AGENT_DIR/$legacy_agent.plist"
-      log "removed legacy LaunchAgent $legacy_agent"
+      if launchctl bootout "gui/$(id -u)/$legacy_agent" 2>/dev/null; then
+        rm -f -- "$AGENT_DIR/$legacy_agent.plist"
+        log "removed legacy LaunchAgent $legacy_agent"
+      else
+        log "WARNING: could not unload $legacy_agent; keeping its plist for retry"
+      fi
     fi
   done
 fi
@@ -118,7 +120,7 @@ fi
 # 4. Cron jobs: created only when no job with that name exists (recorded enabled/paused state kept).
 if command -v hermes >/dev/null 2>&1; then
   "$PY" "$HELPER" remove-cron sora-aws-keep-hot mac-aws-keep-hot ti-hiring-afk-supervisor \
-    || log "WARNING: legacy cron removal errored; continuing"
+    || { log "ERROR: legacy cron removal failed; rerun host setup to retry"; exit 1; }
 fi
 if [ -f "$PROFILE_DIR/cron-jobs.json" ] && command -v hermes >/dev/null 2>&1; then
   "$PY" "$HELPER" cron "$PROFILE_DIR/cron-jobs.json" ${MAC_FLAG[@]+"${MAC_FLAG[@]}"} \

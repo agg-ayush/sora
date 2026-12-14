@@ -57,15 +57,17 @@ def _hermes_stub(calls: Path, state: Path) -> str:
         echo "hermes $*" >> {calls}
         mkdir -p {state}
         case "$1 $2" in
-          "cron list") if [ -f {state}/cron ]; then
-            if grep -q '|' {state}/cron; then
-              while IFS='|' read -r id name; do printf '  %s [scheduled]\n    Name: %s\n' "$id" "$name"; done < {state}/cron
-            else
-              sed 's/^/  Name: /' {state}/cron
-            fi
-          fi; exit 0 ;;
+          "cron list") [ -z "${{HERMES_STUB_CRON_LIST_FAIL:-}}" ] || {{ echo "cron list: boom" >&2; exit 1; }}
+            if [ -f {state}/cron ]; then
+              if grep -q '|' {state}/cron; then
+                while IFS='|' read -r id name; do printf '  %s [scheduled]\n    Name: %s\n' "$id" "$name"; done < {state}/cron
+              else
+                sed 's/^/  Name: /' {state}/cron
+              fi
+            fi; exit 0 ;;
           "cron create") while [ $# -gt 0 ]; do [ "$1" = --name ] && echo "$2" >> {state}/cron; shift; done; exit 0 ;;
-          "cron remove") [ ! -f {state}/cron ] || {{ grep -v "^$3|" {state}/cron > {state}/cron.next || true; mv {state}/cron.next {state}/cron; }}; exit 0 ;;
+          "cron remove") [ -z "${{HERMES_STUB_CRON_REMOVE_FAIL:-}}" ] || {{ echo "cron remove: boom" >&2; exit 1; }}
+            [ ! -f {state}/cron ] || {{ grep -v "^$3|" {state}/cron > {state}/cron.next || true; mv {state}/cron.next {state}/cron; }}; exit 0 ;;
           "plugins list") [ -f {state}/plugins ] && sed 's/^/enabled local /' {state}/plugins; exit 0 ;;
           "plugins install") echo "${{3##*/}}" >> {state}/plugins; exit 0 ;;
           "pm install") mkdir -p "${{HERMES_HOME:-$HOME/.hermes}}/tools/$3-stub"; exit 0 ;;
@@ -473,6 +475,38 @@ class HostProfileStepTest(_SandboxCase):
         for name in ("sora-aws-keep-hot", "mac-aws-keep-hot", "ti-hiring-afk-supervisor"):
             self.assertNotIn(name, remaining)
 
+    def test_legacy_cron_list_failure_propagates_then_retries(self):
+        sb = self.sandbox()
+        sb.state.mkdir()
+        (sb.state / "cron").write_text("abc12345|sora-aws-keep-hot\ndef45678|custom-job\n")
+
+        failed = self.run_step(sb, {"HERMES_STUB_CRON_LIST_FAIL": "1"}, wsl=False)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("abc12345|sora-aws-keep-hot", (sb.state / "cron").read_text())
+        self.assertNotIn("host step done", failed.stdout)
+
+        retried = self.run_step(sb, wsl=False)
+        self.assertOk(retried)
+        remaining = (sb.state / "cron").read_text()
+        self.assertNotIn("sora-aws-keep-hot", remaining)
+        self.assertIn("def45678|custom-job", remaining)
+
+    def test_legacy_cron_remove_failure_propagates_then_retries(self):
+        sb = self.sandbox()
+        sb.state.mkdir()
+        (sb.state / "cron").write_text("abc12345|sora-aws-keep-hot\ndef45678|custom-job\n")
+
+        failed = self.run_step(sb, {"HERMES_STUB_CRON_REMOVE_FAIL": "1"}, wsl=False)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("abc12345|sora-aws-keep-hot", (sb.state / "cron").read_text())
+        self.assertNotIn("host step done", failed.stdout)
+
+        retried = self.run_step(sb, wsl=False)
+        self.assertOk(retried)
+        remaining = (sb.state / "cron").read_text()
+        self.assertNotIn("sora-aws-keep-hot", remaining)
+        self.assertIn("def45678|custom-job", remaining)
+
 
 class MacHostProfileStepTest(_SandboxCase):
     """The macOS path through host-profile.sh: launchd agents, --mac cron filter and the Telegram gateway guard."""
@@ -532,6 +566,27 @@ class MacHostProfileStepTest(_SandboxCase):
             self.assertIn(name.removesuffix(".plist"), sb.calls_text())
         self.assertTrue((agents / "custom.agent.plist").exists())
         self.assertNotIn("custom.agent", sb.calls_text())
+
+    def test_failed_legacy_launch_agent_bootout_preserves_plist_for_retry(self):
+        sb = self.sandbox(kernel="Darwin")
+        agents = sb.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        plist = agents / "com.devbox.tunnel.plist"
+        plist.write_text("<plist/>\n")
+        fail_flag = sb.tmp / "fail-bootout"
+        fail_flag.touch()
+        sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\n[ ! -f {fail_flag} ] || exit 1\nexit 0\n')
+
+        failed = self.run_mac(sb)
+        self.assertEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertTrue(plist.exists())
+        self.assertNotIn("removed legacy LaunchAgent com.devbox.tunnel", failed.stdout)
+
+        fail_flag.unlink()
+        retried = self.run_mac(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertFalse(plist.exists())
+        self.assertIn("removed legacy LaunchAgent com.devbox.tunnel", retried.stdout)
 
     def test_mac_with_telegram_token_skips_gateway(self):
         sb = self.sandbox(kernel="Darwin")
@@ -649,6 +704,19 @@ class BootstrapTest(_SandboxCase):
 
     def run_setup(self, sb: _Sandbox, extra_env=None) -> subprocess.CompletedProcess:
         return sb.run(f'bash "{_SETUP}"', {"HERMES_SKIP_HOST_PROFILE": "true", **(extra_env or {})}, timeout=300)
+
+    def seed_managed_cleanup(self, sb: _Sandbox, settings_text: str | None = None):
+        managed = Path(sb.env["CLAUDE_MANAGED_DIR"])
+        hooks = managed / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        legacy_hook = hooks / "block-truefoundry.sh"
+        legacy_hook.write_text("legacy managed hook\n")
+        settings = managed / "managed-settings.json"
+        settings.write_text(settings_text if settings_text is not None else json.dumps({
+            "statusLine": {"command": "custom-status"},
+            "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": f'"{legacy_hook}"'}]}]},
+        }))
+        return managed, legacy_hook, settings
 
     def existing_nvm(self, sb: _Sandbox, installed: str = "", default: str = "") -> None:
         nvm = sb.home / ".nvm"
@@ -838,21 +906,59 @@ class BootstrapTest(_SandboxCase):
         self.assertEqual(rerun.returncode, 0, rerun.stdout[-3000:] + rerun.stderr[-3000:])
         self.assertEqual(config.read_bytes(), first)
 
+    def test_pre_cleanup_template_upgrade_removes_only_ticoons_mcp(self):
+        import yaml
+
+        sb = self.make()
+        sb.stub_hermes()
+        hermes = sb.home / ".hermes"
+        hermes.mkdir()
+        old_template = subprocess.run(
+            ["git", "-C", str(_ROOT), "show", "e6b810b^:config/config.yaml.template"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        before = yaml.safe_load(old_template)
+        config = hermes / "config.yaml"
+        config.write_text(old_template)
+
+        result = self.run_setup(sb)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        migrated = yaml.safe_load(config.read_text())
+        self.assertNotIn("ticoons", migrated["mcp_servers"])
+        self.assertEqual(
+            migrated["mcp_servers"],
+            {name: value for name, value in before["mcp_servers"].items() if name != "ticoons"},
+        )
+        self.assertEqual(set(migrated["providers"]), {"fireworks"})
+        self.assertEqual(migrated["model"]["provider"], "fireworks")
+        self.assertEqual(migrated["model"]["default"], "accounts/fireworks/models/kimi-k3p1-pro")
+        self.assertNotIn("aws-token-refresh", config.read_text())
+
+        first = config.read_bytes()
+        rerun = self.run_setup(sb)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout[-3000:] + rerun.stderr[-3000:])
+        self.assertEqual(config.read_bytes(), first)
+
     def test_seeded_managed_hook_is_uninstalled_without_touching_other_settings(self):
         sb = self.make()
         managed = Path(sb.env["CLAUDE_MANAGED_DIR"])
         hooks = managed / "hooks"
-        hooks.mkdir(parents=True)
+        hooks.mkdir(parents=True, exist_ok=True)
         legacy_hook = hooks / "block-truefoundry.sh"
         legacy_hook.write_text("legacy managed hook\n")
+        lookalike_hook = hooks / "block-truefoundry-custom.sh"
+        lookalike_hook.write_text("user hook\n")
         (hooks / "custom.sh").write_text("custom hook\n")
         settings = managed / "managed-settings.json"
         settings.write_text(json.dumps({
             "statusLine": {"command": "custom-status"},
             "hooks": {
                 "UserPromptSubmit": [
-                    {"hooks": [{"type": "command", "command": str(legacy_hook)}]},
-                    {"hooks": [{"type": "command", "command": str(hooks / "custom.sh")}]},
+                    {"hooks": [
+                        {"type": "command", "command": f'"{legacy_hook}"'},
+                        {"type": "command", "command": str(hooks / "custom.sh")},
+                    ]},
+                    {"hooks": [{"type": "command", "command": str(lookalike_hook)}]},
                 ],
                 "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "custom-guard"}]}],
             },
@@ -860,12 +966,72 @@ class BootstrapTest(_SandboxCase):
         result = self.run_setup(sb)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
         self.assertFalse(legacy_hook.exists())
+        self.assertEqual(lookalike_hook.read_text(), "user hook\n")
         self.assertEqual((hooks / "custom.sh").read_text(), "custom hook\n")
         migrated = json.loads(settings.read_text())
         self.assertEqual(migrated["statusLine"], {"command": "custom-status"})
-        self.assertEqual(len(migrated["hooks"]["UserPromptSubmit"]), 1)
-        self.assertEqual(migrated["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], str(hooks / "custom.sh"))
+        self.assertEqual(len(migrated["hooks"].get("UserPromptSubmit", [])), 2)
+        self.assertEqual(migrated["hooks"]["UserPromptSubmit"][0]["hooks"], [
+            {"type": "command", "command": str(hooks / "custom.sh")},
+        ])
+        self.assertEqual(migrated["hooks"]["UserPromptSubmit"][1]["hooks"][0]["command"], str(lookalike_hook))
         self.assertEqual(migrated["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "custom-guard")
+
+    def test_managed_hook_cleanup_without_sudo_fails_then_retries(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        managed.chmod(0o555)
+        (managed / "hooks").chmod(0o555)
+        self.addCleanup(managed.chmod, 0o755)
+        self.addCleanup((managed / "hooks").chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+        self.assertTrue(legacy_hook.exists())
+        self.assertIn("block-truefoundry.sh", settings.read_text())
+
+        managed.chmod(0o755)
+        (managed / "hooks").chmod(0o755)
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    def test_invalid_managed_settings_fail_then_retry(self):
+        sb = self.make()
+        _managed, legacy_hook, settings = self.seed_managed_cleanup(sb, "{broken")
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+        self.assertTrue(legacy_hook.exists())
+        self.assertEqual(settings.read_text(), "{broken")
+
+        self.seed_managed_cleanup(sb)
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    def test_denied_managed_settings_write_fails_then_retries(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        sb.stub("sudo", 'if [ "$1" = "-n" ] && [ "$2" = "true" ]; then exit 0; fi\n[ "$1" != "-n" ] || shift\nexec "$@"\n')
+        managed.chmod(0o555)
+        (managed / "hooks").chmod(0o555)
+        self.addCleanup(managed.chmod, 0o755)
+        self.addCleanup((managed / "hooks").chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+        self.assertTrue(legacy_hook.exists())
+        self.assertIn("block-truefoundry.sh", settings.read_text())
+
+        managed.chmod(0o755)
+        (managed / "hooks").chmod(0o755)
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
 
     def test_seeded_legacy_managed_files_are_removed_on_rerun(self):
         sb = self.make()

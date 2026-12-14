@@ -162,7 +162,7 @@ class ProviderPatchMigrationTest(unittest.TestCase):
         command.append(str(patch))
         subprocess.run(command, check=True)
 
-    def _run_apply(self, root: Path, agent: Path, home: Path, marked=False):
+    def _run_apply(self, root: Path, agent: Path, home: Path, marked=False, repo_dir: Path = ROOT):
         if marked:
             (home / "migration.done").write_text("done\n")
         text = SETUP.read_text()
@@ -172,13 +172,28 @@ class ProviderPatchMigrationTest(unittest.TestCase):
         functions.write_text(text[start:end])
         env = {
             **os.environ,
-            "REPO_DIR": str(ROOT),
+            "REPO_DIR": str(repo_dir),
             "HERMES_AGENT_DIR": str(agent),
             "HERMES_HOME": str(home),
             "HERMES_SKIP_PATCHES": "false",
         }
         command = f'PROVIDER_PATCH_MIGRATION="{home}/migration.done"; log() {{ printf "%s\\n" "$*"; }}; . "{functions}"; apply_hermes_patches'
         return subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=60)
+
+    def _shallow_repo(self, root: Path) -> Path:
+        repo = root / "shallow-repo"
+        patches = repo / "patches"
+        patches.mkdir(parents=True)
+        (patches / "anthropic-oauth-identity.patch").write_text(
+            (ROOT / "patches" / "anthropic-oauth-identity.patch").read_text()
+        )
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "patches/anthropic-oauth-identity.patch"], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "shallow snapshot"],
+            cwd=repo, check=True,
+        )
+        return repo
 
     def test_oauth_patch_is_generic_direct_anthropic_only(self):
         text = (ROOT / "patches" / "anthropic-oauth-identity.patch").read_text()
@@ -298,6 +313,34 @@ class ProviderPatchMigrationTest(unittest.TestCase):
                 sanitize = namespace["_sanitize_tool_id"]
                 self.assertEqual(sanitize("call__thought__legacy"), "call__thought__legacy")
                 self.assertEqual(sanitize("tool id"), "tool_id")
+
+    def test_shallow_history_rejects_legacy_tool_id_rewrite_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                repo = self._shallow_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                convert = (agent / "agent/anthropic_message_convert.py").read_text()
+                self.assertIn('tool_id.split("__thought__", 1)[0]', convert)
+                self.assertEqual(marked, (home / "migration.done").exists())
+
+    def test_shallow_history_allows_generic_tool_id_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent, home = self._checkout(root)
+            repo = self._shallow_repo(root)
+            result = self._run_apply(root, agent, home, repo_dir=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (agent / "agent/anthropic_message_convert.py").read_text(),
+                BASE_FILES["agent/anthropic_message_convert.py"],
+            )
 
 
 if __name__ == "__main__":
