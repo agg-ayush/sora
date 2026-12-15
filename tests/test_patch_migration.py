@@ -195,6 +195,24 @@ class ProviderPatchMigrationTest(unittest.TestCase):
         )
         return repo
 
+    def _deletion_without_parent_repo(self, root: Path) -> Path:
+        rel = "patches/truefoundry-tool-id.patch"
+        deleting = subprocess.run(
+            ["git", "-C", str(ROOT), "log", "--diff-filter=D", "-1", "--format=%H", "--", rel],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertTrue(deleting)
+        repo = root / "deletion-without-parent"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--depth=1", str(ROOT), deleting], check=True)
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "FETCH_HEAD"], check=True)
+        parent = subprocess.run(
+            ["git", "-C", str(repo), "show", f"{deleting}^:{rel}"], capture_output=True, text=True,
+        )
+        self.assertNotEqual(parent.returncode, 0, "the deletion parent must be unavailable")
+        return repo
+
     def test_oauth_patch_is_generic_direct_anthropic_only(self):
         text = (ROOT / "patches" / "anthropic-oauth-identity.patch").read_text()
         for token in ("truefoundry", "promptlens", "trilogy", "_CLAUDE_TEAMS_PROVIDERS"):
@@ -329,6 +347,43 @@ class ProviderPatchMigrationTest(unittest.TestCase):
                 convert = (agent / "agent/anthropic_message_convert.py").read_text()
                 self.assertIn('tool_id.split("__thought__", 1)[0]', convert)
                 self.assertEqual(marked, (home / "migration.done").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "unreadable-file coverage requires an unprivileged user")
+    def test_shallow_history_rejects_unreadable_tool_id_file_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                (agent / "agent/anthropic_message_convert.py").chmod(0)
+                repo = self._shallow_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marked, (home / "migration.done").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "unreadable-file coverage requires an unprivileged user")
+    def test_deletion_without_parent_rejects_legacy_tool_id_rewrite_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            for readable in (True, False):
+                with self.subTest(marked=marked, readable=readable), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    agent, home = self._checkout(root)
+                    self._apply(root, agent, legacy)
+                    convert = agent / "agent/anthropic_message_convert.py"
+                    if not readable:
+                        convert.chmod(0)
+                    repo = self._deletion_without_parent_repo(root)
+
+                    result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(marked, (home / "migration.done").exists())
+                    if readable:
+                        self.assertIn('tool_id.split("__thought__", 1)[0]', convert.read_text())
 
     def test_shallow_history_allows_generic_tool_id_behavior(self):
         with tempfile.TemporaryDirectory() as tmp:

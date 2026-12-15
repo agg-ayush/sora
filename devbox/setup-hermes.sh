@@ -205,6 +205,40 @@ remove_legacy_managed_hook() {
   [ -d "$CLAUDE_MANAGED_DIR" ] || return 0
   local elevate=()
   if [ ! -w "$CLAUDE_MANAGED_DIR" ] && [ "$(id -u)" -ne 0 ]; then
+    if ! python3 - "$CLAUDE_MANAGED_DIR" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+hook = root / "hooks" / "block-truefoundry.sh"
+settings_path = root / "managed-settings.json"
+owned_commands = {str(hook), f'"{hook}"'}
+
+
+def contains_owned(value):
+    if isinstance(value, dict):
+        if value.get("command", "").strip() in owned_commands:
+            return True
+        return any(contains_owned(item) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_owned(item) for item in value)
+    return False
+
+
+settings = {}
+if settings_path.exists():
+    try:
+        settings = json.loads(settings_path.read_text())
+    except (OSError, ValueError):
+        raise SystemExit(0)
+    if not isinstance(settings, dict):
+        raise SystemExit(0)
+raise SystemExit(0 if hook.exists() or hook.is_symlink() or contains_owned(settings.get("hooks", {})) else 1)
+PY
+    then
+      return 0
+    fi
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       elevate=(sudo -n)
     else
@@ -428,24 +462,34 @@ _legacy_tool_id_rewrite_active() {
     "$HERMES_AGENT_DIR/agent/anthropic_message_convert.py" 2>/dev/null
 }
 
+_require_no_legacy_tool_id_rewrite() {
+  local status=0
+  _legacy_tool_id_rewrite_active || status=$?
+  case "$status" in
+    0)
+      log "ERROR: legacy tool-ID rewrite is active but its removal patch is unavailable in this checkout"
+      return 1
+      ;;
+    1) return 0 ;;
+    *)
+      log "ERROR: could not inspect $HERMES_AGENT_DIR/agent/anthropic_message_convert.py for the legacy tool-ID rewrite"
+      return 1
+      ;;
+  esac
+}
+
 _reverse_removed_tool_id_patch() {
   local deletion_commit patch file
   deletion_commit="$(git -C "$REPO_DIR" log --diff-filter=D -1 --format=%H -- patches/truefoundry-tool-id.patch)"
   if [ -z "$deletion_commit" ]; then
-    if _legacy_tool_id_rewrite_active; then
-      log "ERROR: legacy tool-ID rewrite is active but its removal patch is unavailable in this checkout"
-      return 1
-    fi
+    _require_no_legacy_tool_id_rewrite || return 1
     return 0
   fi
   mkdir -p "$HERMES_HOME/cache"
   patch="$(mktemp "$HERMES_HOME/cache/removed-tool-id-patch.XXXXXX")"
   if ! git -C "$REPO_DIR" show "$deletion_commit^:patches/truefoundry-tool-id.patch" > "$patch" 2>/dev/null; then
     rm -f "$patch"
-    if _legacy_tool_id_rewrite_active; then
-      log "ERROR: legacy tool-ID rewrite is active but its removal patch is unavailable in this checkout"
-      return 1
-    fi
+    _require_no_legacy_tool_id_rewrite || return 1
     return 0
   fi
   while IFS= read -r file; do
@@ -823,6 +867,10 @@ REPO_DIR="$REPO_DIR" HERMES_HOME="$HERMES_HOME" FRESH_CONFIG="$FRESH_CONFIG" \
 if [ "$host_rc" -eq 3 ]; then
   log "finished WITH ERRORS: the gateway requested with HERMES_INSTALL_GATEWAY=true is not installed (see the ERROR block above)."
   exit 3
+fi
+if [ "$host_rc" -eq 4 ]; then
+  log "ERROR: legacy host cleanup failed; rerun setup to retry"
+  exit 4
 fi
 [ "$host_rc" -eq 0 ] || log "WARNING: host profile step failed; continuing"
 

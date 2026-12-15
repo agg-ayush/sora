@@ -31,6 +31,12 @@ EC2_OSRELEASE = "6.8.0-1021-aws\n"
 EC2_VERSION = "Linux version 6.8.0-1021-aws (buildd@lcy02-amd64-001) (x86_64-linux-gnu-gcc-13) #22-Ubuntu SMP\n"
 
 
+def _chmod_denial_test(func):
+    wrapped = unittest.skipIf(os.geteuid() == 0, "chmod denial requires an unprivileged user")(func)
+    wrapped.__chmod_denial_test__ = True
+    return wrapped
+
+
 _SYSTEM_BIN_PATH = os.pathsep.join(("/bin", "/usr/bin", "/sbin", "/usr/sbin"))
 _REAL_BASH = shutil.which("bash", path=_SYSTEM_BIN_PATH)
 _SANDBOX_UTILITIES = (
@@ -575,7 +581,11 @@ class MacHostProfileStepTest(_SandboxCase):
         plist.write_text("<plist/>\n")
         fail_flag = sb.tmp / "fail-bootout"
         fail_flag.touch()
-        sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\n[ ! -f {fail_flag} ] || exit 1\nexit 0\n')
+        sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\n'
+                              f'case "$1" in\n'
+                              f'  bootout) [ ! -f {fail_flag} ] || exit 1; exit 0 ;;\n'
+                              f'  print) [ ! -f {fail_flag} ] || exit 0; exit 1 ;;\n'
+                              f'esac\nexit 0\n')
 
         failed = self.run_mac(sb)
         self.assertEqual(failed.returncode, 0, failed.stdout + failed.stderr)
@@ -583,6 +593,35 @@ class MacHostProfileStepTest(_SandboxCase):
         self.assertNotIn("removed legacy LaunchAgent com.devbox.tunnel", failed.stdout)
 
         fail_flag.unlink()
+        retried = self.run_mac(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertFalse(plist.exists())
+        self.assertIn("removed legacy LaunchAgent com.devbox.tunnel", retried.stdout)
+
+    def test_legacy_launch_agent_unlink_failure_retries_after_successful_bootout(self):
+        sb = self.sandbox(kernel="Darwin")
+        agents = sb.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        plist = agents / "com.devbox.tunnel.plist"
+        plist.write_text("<plist/>\n")
+        unloaded = sb.tmp / "agent-unloaded"
+        deny_unlink = sb.tmp / "deny-unlink"
+        deny_unlink.touch()
+        sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\n'
+                              f'case "$1" in\n'
+                              f'  bootout) [ ! -f {unloaded} ] || exit 1; touch {unloaded}; exit 0 ;;\n'
+                              f'  print) [ ! -f {unloaded} ] || exit 1; exit 0 ;;\n'
+                              f'esac\nexit 0\n')
+        real_rm = shutil.which("rm", path=_SYSTEM_BIN_PATH)
+        sb.stub("rm", f'if [ -f {deny_unlink} ] && [ "$1" = "-f" ] && [ "$2" = "--" ] && [ "$3" = "{plist}" ]; then\n'
+                      f'  echo "rm: permission denied" >&2; exit 1\n'
+                      f'fi\nexec "{real_rm}" "$@"\n')
+
+        failed = self.run_mac(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertTrue(plist.exists())
+
+        deny_unlink.unlink()
         retried = self.run_mac(sb)
         self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
         self.assertFalse(plist.exists())
@@ -784,6 +823,24 @@ class BootstrapTest(_SandboxCase):
         self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
         self.assertNotIn("would install", r3.stdout)
 
+    def test_full_installer_legacy_cron_cleanup_failure_propagates_then_retries(self):
+        for failure in ("HERMES_STUB_CRON_LIST_FAIL", "HERMES_STUB_CRON_REMOVE_FAIL"):
+            with self.subTest(failure=failure):
+                sb = self.make()
+                sb.state.mkdir()
+                (sb.state / "cron").write_text("abc12345|sora-aws-keep-hot\ndef45678|custom-job\n")
+
+                failed = self.bootstrap(sb, extra_env={failure: "1"})
+                self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+                self.assertIn("abc12345|sora-aws-keep-hot", (sb.state / "cron").read_text())
+                self.assertNotIn("done — setup", failed.stdout)
+
+                retried = self.bootstrap(sb)
+                self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+                remaining = (sb.state / "cron").read_text()
+                self.assertNotIn("sora-aws-keep-hot", remaining)
+                self.assertIn("def45678|custom-job", remaining)
+
     def test_generic_scratch_install_excludes_company_content(self):
         sb = self.make()
         result = self.bootstrap(sb)
@@ -977,6 +1034,30 @@ class BootstrapTest(_SandboxCase):
         self.assertEqual(migrated["hooks"]["UserPromptSubmit"][1]["hooks"][0]["command"], str(lookalike_hook))
         self.assertEqual(migrated["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "custom-guard")
 
+    @_chmod_denial_test
+    def test_managed_hook_cleanup_noop_without_sudo_succeeds(self):
+        sb = self.make()
+        managed = Path(sb.env["CLAUDE_MANAGED_DIR"])
+        hooks = managed / "hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "custom.sh").write_text("custom hook\n")
+        settings = managed / "managed-settings.json"
+        original = json.dumps({
+            "statusLine": {"command": "custom-status"},
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "custom-guard"}]}]},
+        })
+        settings.write_text(original)
+        managed.chmod(0o555)
+        (managed / "hooks").chmod(0o555)
+        self.addCleanup(managed.chmod, 0o755)
+        self.addCleanup((managed / "hooks").chmod, 0o755)
+
+        result = self.run_setup(sb)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertEqual(settings.read_text(), original)
+        self.assertEqual((hooks / "custom.sh").read_text(), "custom hook\n")
+
+    @_chmod_denial_test
     def test_managed_hook_cleanup_without_sudo_fails_then_retries(self):
         sb = self.make()
         managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
@@ -1012,6 +1093,7 @@ class BootstrapTest(_SandboxCase):
         self.assertFalse(legacy_hook.exists())
         self.assertNotIn("block-truefoundry.sh", settings.read_text())
 
+    @_chmod_denial_test
     def test_denied_managed_settings_write_fails_then_retries(self):
         sb = self.make()
         managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
@@ -1032,6 +1114,16 @@ class BootstrapTest(_SandboxCase):
         self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
         self.assertFalse(legacy_hook.exists())
         self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    def test_chmod_denial_regressions_are_root_aware(self):
+        for name in (
+            "test_managed_hook_cleanup_without_sudo_fails_then_retries",
+            "test_denied_managed_settings_write_fails_then_retries",
+        ):
+            test = getattr(BootstrapTest, name)
+            self.assertTrue(getattr(test, "__chmod_denial_test__", False), name)
+            if os.geteuid() == 0:
+                self.assertTrue(getattr(test, "__unittest_skip__", False), name)
 
     def test_seeded_legacy_managed_files_are_removed_on_rerun(self):
         sb = self.make()
