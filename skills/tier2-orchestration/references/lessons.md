@@ -53,7 +53,7 @@ Long-form pitfalls and per-incident lessons. The main skill keeps one-line point
   navigate that menu (it needs arrow-key + Enter, not typed text), so the session
   dies. The plugin (`~/.hermes/plugins/claude-orchestrate/__init__.py`, legacy-fireworks
   branch) sets `hasCompletedOnboarding` and approves the API key in
-  `~/.hermes/claude-k3-config/.claude.json`, but trust is stored per-directory as
+  `~/.hermes/claude-code-fireworks/.claude.json`, but trust is stored per-directory as
   `projects[<abs-path>].hasTrustDialogAccepted = true` in that same file — it is
   NOT pre-seeded for the run dir. Fix BEFORE `start`: pre-seed trust for the exact
   path the session will `cd` into (the worktree path =
@@ -62,7 +62,7 @@ Long-form pitfalls and per-incident lessons. The main skill keeps one-line point
   ```python
   import json, pathlib
   wt = "~/repo/.orchestrate-worktrees/<branch>"  # the rundir
-  cfg = pathlib.Path.home()/".hermes"/"claude-k3-config"/".claude.json"
+  cfg = pathlib.Path.home()/".hermes"/"claude-code-fireworks"/".claude.json"
   d = json.loads(cfg.read_text())
   d.setdefault("projects", {}).setdefault(wt, {})["hasTrustDialogAccepted"] = True
   cfg.write_text(json.dumps(d, indent=2))
@@ -84,7 +84,7 @@ an interactive TUI menu "Allow reads outside the working directories? 1.Yes
 2.No 3.Ask again". Text `steer` cannot navigate arrow-key menus; the session
 sits on the prompt and looks like a silent crash (status frozen at
 investigating, no outcome). The `permissions.blockReadsOutsideWorkingDirectories
-= false` flag in ~/.hermes/claude-k3-config/.claude.json does NOT reliably
+= false` flag in ~/.hermes/claude-code-fireworks/.claude.json does NOT reliably
 suppress it. Fix: in the poll loop, `tmux capture-pane` and if the prompt text
 is present, `tmux send-keys Enter` to dismiss it (option 1 is pre-highlighted).
 Pre-seed `projects[<workdir>].hasTrustDialogAccepted=true` too. Same class as

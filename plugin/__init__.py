@@ -168,6 +168,9 @@ def _check_available() -> bool:
 
 FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference"
 FIREWORKS_MODEL = "accounts/fireworks/models/kimi-k3p1-pro"
+FIREWORKS_CONFIG_DIRNAME = "claude-code-fireworks"
+LEGACY_FIREWORKS_CONFIG_DIRNAME = "claude-k3-config"
+CLAUDE_PROVIDERS = ("auto", "anthropic", "fireworks")
 DIRECT_ROUTE_ENV_VARS = (
     "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
     "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY_BACKUP", "BACKUP_ANTHROPIC_API_KEY",
@@ -177,6 +180,23 @@ DIRECT_ROUTE_ENV_VARS = (
     "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY", "TFY_API_KEY", "TRUEFOUNDRY_API_KEY", "FIREWORKS_API_KEY",
 )
+
+
+def _migrate_fireworks_config(hermes_home: Path) -> tuple[Path, str | None]:
+    target = hermes_home / FIREWORKS_CONFIG_DIRNAME
+    legacy = hermes_home / LEGACY_FIREWORKS_CONFIG_DIRNAME
+    if legacy.is_symlink() or not legacy.exists():
+        return target, None
+    if not legacy.is_dir():
+        return target, f"{legacy} is not a directory; move it aside to use {target}"
+    if target.exists() or target.is_symlink():
+        return target, f"both {legacy} and {target} exist; merge them by hand and remove {legacy}"
+    try:
+        os.rename(legacy, target)
+        os.symlink(FIREWORKS_CONFIG_DIRNAME, legacy, target_is_directory=True)
+    except OSError as exc:
+        return target, f"could not migrate {legacy} to {target}: {exc}"
+    return target, None
 
 
 def _probe_direct_claude(model: str | None) -> str | None:
@@ -203,29 +223,29 @@ def _probe_direct_claude(model: str | None) -> str | None:
     return None
 
 
-def _read_k3_state(k3_config: Path) -> tuple[dict | None, str | None]:
-    state_path = k3_config / ".claude.json"
+def _read_fireworks_state(config_dir: Path) -> tuple[dict | None, str | None]:
+    state_path = config_dir / ".claude.json"
     if not state_path.exists():
         return {}, None
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return None, f"invalid K3 state at {state_path}: {exc}"
+        return None, f"invalid Fireworks state at {state_path}: {exc}"
     if not isinstance(state, dict):
-        return None, f"invalid K3 state at {state_path}: expected an object"
+        return None, f"invalid Fireworks state at {state_path}: expected an object"
     responses = state.get("customApiKeyResponses", {})
     if not isinstance(responses, dict):
-        return None, f"invalid K3 state at {state_path}: customApiKeyResponses must be an object"
+        return None, f"invalid Fireworks state at {state_path}: customApiKeyResponses must be an object"
     if not isinstance(responses.get("approved", []), list):
-        return None, f"invalid K3 state at {state_path}: customApiKeyResponses.approved must be a list"
+        return None, f"invalid Fireworks state at {state_path}: customApiKeyResponses.approved must be a list"
     projects = state.get("projects", {})
     if not isinstance(projects, dict) or any(not isinstance(project, dict) for project in projects.values()):
-        return None, f"invalid K3 state at {state_path}: projects must contain objects"
+        return None, f"invalid Fireworks state at {state_path}: projects must contain objects"
     return state, None
 
 
-def _acquire_k3_state_lock(k3_config: Path):
-    lock_path = k3_config / ".state-update.lock"
+def _acquire_fireworks_state_lock(fireworks_config: Path):
+    lock_path = fireworks_config / ".state-update.lock"
     lock_file = lock_path.open("a+b")
     try:
         if os.name == "nt":
@@ -247,21 +267,21 @@ def _acquire_k3_state_lock(k3_config: Path):
                 return lock_file
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"K3 state is locked by another launch: {lock_path}") from None
+                    raise TimeoutError(f"Fireworks state is locked by another launch: {lock_path}") from None
                 time.sleep(0.05)
     except BaseException:
         lock_file.close()
         raise
 
 
-def _update_k3_state(k3_config: Path, rundir: str, fireworks_key: str) -> str | None:
-    k3_config.mkdir(parents=True, exist_ok=True)
+def _update_fireworks_state(fireworks_config: Path, rundir: str, fireworks_key: str) -> str | None:
+    fireworks_config.mkdir(parents=True, exist_ok=True)
     try:
-        lock_file = _acquire_k3_state_lock(k3_config)
+        lock_file = _acquire_fireworks_state_lock(fireworks_config)
     except TimeoutError as exc:
         return str(exc)
     try:
-        existing, error = _read_k3_state(k3_config)
+        existing, error = _read_fireworks_state(fireworks_config)
         if error:
             return error
         changed = False
@@ -281,8 +301,8 @@ def _update_k3_state(k3_config: Path, rundir: str, fireworks_key: str) -> str | 
             existing["bypassPermissionsModeAccepted"] = True
             changed = True
         if changed:
-            state_path = k3_config / ".claude.json"
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=k3_config, prefix=".claude-", delete=False) as tmp:
+            state_path = fireworks_config / ".claude.json"
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=fireworks_config, prefix=".claude-", delete=False) as tmp:
                 json.dump(existing, tmp, indent=2)
                 tmp_path = Path(tmp.name)
             try:
@@ -863,7 +883,7 @@ def _start_session(args: dict) -> dict:
         return {"ok": False, "error": "task_id, prompt, and workdir are required"}
     if executor not in {"claude", "codex"}:
         return {"ok": False, "error": f"invalid executor: {executor!r} (must be 'claude' or 'codex')"}
-    if executor == "claude" and model_provider not in {"auto", "anthropic", "fireworks"}:
+    if executor == "claude" and model_provider not in CLAUDE_PROVIDERS:
         return {"ok": False, "error": f"invalid model_provider: {model_provider!r} (must be 'auto', 'anthropic' or 'fireworks')"}
     if executor == "codex" and model_provider == "fireworks":
         return {"ok": False, "error": "model_provider=fireworks is not supported for executor=codex"}
@@ -890,20 +910,22 @@ def _start_session(args: dict) -> dict:
             model_provider = "anthropic"
 
     fireworks_key = ""
-    k3_config = None
+    fireworks_config = None
     if executor == "claude" and model_provider == "fireworks":
         fireworks_key = os.environ.get("FIREWORKS_API_KEY") or ""
         if not fireworks_key:
             return {"ok": False, "error": "model_provider=fireworks requires FIREWORKS_API_KEY in env"}
-        k3_config = get_hermes_home() / "claude-k3-config"
-        _state, error = _read_k3_state(k3_config)
+        fireworks_config, error = _migrate_fireworks_config(get_hermes_home())
+        if error:
+            return {"ok": False, "error": error}
+        _state, error = _read_fireworks_state(fireworks_config)
         if error:
             return {"ok": False, "error": error}
 
     worktree_path = (Path(workdir).parent / WORKTREES_DIRNAME / worktree) if worktree else None
     rundir = str(worktree_path.resolve()) if worktree_path else workdir
     if executor == "claude" and model_provider == "fireworks":
-        error = _update_k3_state(k3_config, rundir, fireworks_key)
+        error = _update_fireworks_state(fireworks_config, rundir, fireworks_key)
         if error:
             return {"ok": False, "error": error}
 
@@ -999,8 +1021,8 @@ def _start_session(args: dict) -> dict:
             # OAuth login and ambient settings. ANTHROPIC_API_KEY must be explicitly empty so the
             # Bearer-token path (ANTHROPIC_AUTH_TOKEN) wins.
             fw_model = FIREWORKS_MODEL
-            k3_exports = (
-                f"export CLAUDE_CONFIG_DIR={shlex.quote(k3_config.as_posix())} && "
+            fireworks_exports = (
+                f"export CLAUDE_CONFIG_DIR={shlex.quote(fireworks_config.as_posix())} && "
                 f"export ANTHROPIC_BASE_URL={FIREWORKS_BASE_URL} && "
                 f"export ANTHROPIC_AUTH_TOKEN={shlex.quote(fireworks_key)} && "
                 f"export ANTHROPIC_API_KEY= && "
@@ -1016,7 +1038,7 @@ def _start_session(args: dict) -> dict:
                 f"cd {shlex.quote(Path(rundir).as_posix())} && "
                 "unset ANTHROPIC_API_KEY_BACKUP BACKUP_ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS && "
                 f"{env_scrub} && "
-                f"{k3_exports}"
+                f"{fireworks_exports}"
                 f"{exec_cmd} {shlex.quote(full_prompt)}"
             )
         elif model_provider == "anthropic":
@@ -1261,7 +1283,8 @@ def _error_journal_record(task_id: str, executor: str, error_type: str, trace: s
 
 def _native_claude_status(task_id: str) -> str | None:
     """Read Claude Code 2.1+'s native session JSON (`status`: 'idle' | 'working') if matched by tmux session name."""
-    for base in (get_hermes_home() / "claude-k3-config" / "sessions",
+    for base in (get_hermes_home() / FIREWORKS_CONFIG_DIRNAME / "sessions",
+                 get_hermes_home() / LEGACY_FIREWORKS_CONFIG_DIRNAME / "sessions",
                  get_hermes_home() / "claude-seatbelt-config" / "sessions",
                  Path.home() / ".claude" / "sessions"):
         if not base.is_dir():
@@ -1988,10 +2011,10 @@ CLAUDE_ORCHESTRATE_SCHEMA = {
                 "enum": ["auto", "anthropic", "fireworks"],
                 "description": (
                     "Backend routing for the claude executor (start; default fireworks). "
-                    "auto probes the normal logged-in Claude Code config and falls back to Fireworks "
-                    "when that direct route fails with no model pinned; anthropic uses the normal config "
-                    "without fallback; fireworks uses Kimi K3.1 Pro in an isolated CLAUDE_CONFIG_DIR. "
-                    "Omit for codex."
+                    "auto probes the normal logged-in Claude Code config and falls back to Fireworks once "
+                    "only when that direct route fails with no model pinned; anthropic uses the normal config "
+                    "without fallback; fireworks uses Kimi K3.1 Pro in ~/.hermes/claude-code-fireworks "
+                    "without fallback. Omit for codex."
                 ),
             },
             "effort": {

@@ -45,6 +45,7 @@ rules:
   - {root: hermes, match: "scripts", class: personal-state}
   # Retain the legacy isolated Claude config path so existing user state still migrates.
   - {root: hermes, match: "claude-seatbelt-config", class: personal-state}
+  - {root: hermes, match: "claude-code-fireworks", class: personal-state}
   - {root: hermes, match: "claude-k3-config", class: personal-state}
   - {root: hermes, match: "claude-opus55-cli", class: personal-state}
   - {root: hermes, match: "memories", class: personal-state}
@@ -212,6 +213,7 @@ restore_skip:
   - {root: hermes, match: "scripts/process_metrics.py"}
   - {root: hermes, match: "scripts/red-gate-hook.py"}
   - {root: hermes, match: "scripts/setup-claude-k3.sh"}
+  - {root: hermes, match: "scripts/claude-fireworks-config.sh"}
   - {root: hermes, match: "scripts/subagent-ledger-hook.py"}
   - {root: hermes, match: "scripts/watchdog.json.example"}
   - {root: hermes, match: "scripts/host-liveness-sweep.sh"}
@@ -238,6 +240,13 @@ restore_skip:
   - {root: hermes, match: "claude-seatbelt-config/CLAUDE.md"}
   - {root: hermes, match: "claude-seatbelt-config/CLAUDE.md/**"}
   # Exclude repo-managed links in the active isolated config as well.
+  - {root: hermes, match: "claude-code-fireworks/skills"}
+  - {root: hermes, match: "claude-code-fireworks/skills/**"}
+  - {root: hermes, match: "claude-code-fireworks/plugins"}
+  - {root: hermes, match: "claude-code-fireworks/plugins/**"}
+  - {root: hermes, match: "claude-code-fireworks/CLAUDE.md"}
+  - {root: hermes, match: "claude-code-fireworks/CLAUDE.md/**"}
+  # Bundles made before the rename retain the legacy path.
   - {root: hermes, match: "claude-k3-config/skills"}
   - {root: hermes, match: "claude-k3-config/skills/**"}
   - {root: hermes, match: "claude-k3-config/plugins"}

@@ -820,7 +820,7 @@ class BootstrapTest(_SandboxCase):
         self.assertIn("[host-profile] host profile: wsl", r.stdout)
         self.assertEqual(r.stdout.count("systemd is not running"), 1)
         self.assertTrue((sb.home / ".claude" / "skills").is_dir())
-        k3 = sb.home / ".hermes" / "claude-k3-config"
+        k3 = sb.home / ".hermes" / "claude-code-fireworks"
         self.assertEqual((k3 / "skills").readlink(), sb.home / ".claude" / "skills")
         self.assertEqual((k3 / "plugins").readlink(), sb.home / ".claude" / "plugins")
         # wslu came from apt in this same run, so the preflight after apt configured the browser.
@@ -1236,7 +1236,7 @@ class BootstrapTest(_SandboxCase):
         shared_plugins.mkdir(parents=True)
         (shared_plugins / "installed_plugins.json").write_text('{"plugins": {"demo@market": {}}}')
         (shared_plugins.parent / "CLAUDE.md").write_text("shared rules\n")
-        k3 = sb.home / ".hermes" / "claude-k3-config"
+        k3 = sb.home / ".hermes" / "claude-code-fireworks"
         (k3 / "plugins").mkdir(parents=True)
         (k3 / "plugins" / "legacy-state.json").write_text("legacy plugins\n")
         (k3 / "skills" / "legacy-skill").mkdir(parents=True)

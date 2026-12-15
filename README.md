@@ -7,8 +7,8 @@ and config templates for the multi-tier autonomous coding pipeline.
 
 ```
 plugin/     claude-orchestrate plugin (pure tmux session manager)
-plugins/    pr-review-toolkit patches (state-transition-reviewer specialist)
-skills/     tier1-suborchestration + tier2-orchestration skills
+plugins/    devin-orchestrate ACP plugin + pr-review-toolkit patches
+skills/     tier1-suborchestration + tier2-orchestration + devin-orchestration skills
 scripts/    orphan-reaper.py (self-healing watchdog) + hermes-hygiene.py (weekly storage/health) + error-journal.py (failure capture) + watch_ci_main.py (CI watcher) + deny-guard.sh (T3 hook) + subagent-ledger-hook.py (subagent_stop hook → delegation ledger) + hermes-state.py (host-state audit, compare, export, restore)
 docs/       hermes-tiers-reference.md (canonical architecture) + audit.md
 config/     config.yaml.template (Fireworks routing), env.template, zshrc-snippet.sh, watchdog launchd/systemd units, state-manifest.yaml (classification of host state for hermes-state.py) (NO secrets)
@@ -18,7 +18,7 @@ hosts/      per-host profiles (mac, sora, wsl): host-only scripts, systemd/launc
 
 ## Install / Sync (Mac or Ubuntu EC2 `sora`)
 
-Run the idempotent setup script (`devbox/setup-hermes.sh`) — it installs sidelined tools (`ruff`, `oxlint`, `smem`), wires the `claude-orchestrate` and `synapse-mem` plugins, syncs the explicit generic skill catalog, scripts, and agent-hooks (`subagent-ledger.py`, `red-gate.py`), links `~/.hermes/claude-k3-config` (`CLAUDE.md`, `skills/`, `plugins/`) to `~/.claude` with all plugins enabled, patches `pr-review-toolkit`, and sets global gitignore (`.serena/`, `.ui-flow/`):
+Run the idempotent setup script (`devbox/setup-hermes.sh`) — it installs sidelined tools (`ruff`, `oxlint`, `smem`), wires the `claude-orchestrate` and `synapse-mem` plugins, syncs the explicit generic skill catalog, scripts, and agent-hooks (`subagent-ledger.py`, `red-gate.py`), links `~/.hermes/claude-code-fireworks` (`CLAUDE.md`, `skills/`, `plugins/`) to `~/.claude` with all plugins enabled, patches `pr-review-toolkit`, and sets global gitignore (`.serena/`, `.ui-flow/`):
 
 ```bash
 git clone https://github.com/agg-ayush/sora.git ~/hermes-setup
@@ -30,8 +30,23 @@ What `devbox/setup-hermes.sh` sets up:
 2. **Hermes plugins & memory:** Symlinks `~/hermes-setup/plugin` → `~/.hermes/plugins/claude-orchestrate` and activates `synapse-mem` (`memory.provider: synapse-mem`).
 3. **Hermes skills:** Symlinks `tier1-suborchestration`, `tier2-orchestration`, the explicit generic shared-skill allowlist, and generic Claude Code frontend/research skills.
 4. **Scripts & hooks:** Copies generic repo scripts into `~/.hermes/scripts/` and hooks into `~/.hermes/agent-hooks/`.
-5. **Claude Code setup:** Links `~/.hermes/claude-k3-config/{CLAUDE.md,skills,plugins}` → `~/.claude/`, enables installed plugins in the isolated Fireworks `settings.json`, and copies the `state-transition-reviewer` specialist into `pr-review-toolkit`.
+5. **Claude Code setup:** Links `~/.hermes/claude-code-fireworks/{CLAUDE.md,skills,plugins}` → `~/.claude/`, enables installed plugins in the isolated Fireworks `settings.json`, and copies the `state-transition-reviewer` specialist into `pr-review-toolkit`. A real legacy `~/.hermes/claude-k3-config` is moved into place and left as a relative link; if both real directories exist, setup stops without changing either.
 6. **Global gitignore:** Adds `.serena/`, `.ui-flow/`, and `**/.claude/settings.local.json`.
+
+### Claude executor routes
+
+| `model_provider` | Route | Config | Credential |
+|---|---|---|---|
+| omitted | Fireworks only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
+| `auto` | Probe direct Claude first; on failure with no model pinned, fall back once to Fireworks | normal `~/.claude`, then isolated Fireworks | existing Claude Code login, then `FIREWORKS_API_KEY` |
+| `anthropic` | Direct Claude only; never falls back | normal `~/.claude` (`CLAUDE_CONFIG_DIR` unset) | existing Claude Code login |
+| `fireworks` | Kimi K3.1 Pro only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
+
+The probe uses a separate trivial `PONG` request, never the task prompt. A failure after the real session launch does not switch providers.
+
+## Devin ACP orchestration
+
+`plugins/devin-orchestrate` registers `devin_orchestrate` with `start`, `status`/`poll`, `wait`, `steer`, `result`, and `stop`. It uses structured ACP events and `session/load` recovery, supports local and explicit `cloud=true` sessions, and treats sandbox as an opt-in. See `plugins/devin-orchestrate/README.md` for setup, state, and recovery details and `skills/devin-orchestration/SKILL.md` for operator calls.
 
 ## Install on Windows (WSL2)
 

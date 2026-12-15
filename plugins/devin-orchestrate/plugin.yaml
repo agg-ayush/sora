@@ -1,0 +1,4 @@
+name: devin-orchestrate
+version: 1.0.0
+description: "Drive local and explicit Devin Cloud sessions through structured ACP: start, poll, wait, steer, recover, fetch results, and stop."
+author: Ayush

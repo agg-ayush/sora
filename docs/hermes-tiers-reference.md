@@ -169,8 +169,11 @@ Probe per the tier2 skill's principle #7 — Claude steps via the plugin with th
 step's own `model_provider` (never raw `claude -p`), direct Codex steps via the
 configured executor/model (`codex exec -m <bare-id>`). The routing summary, in short:
 design author/review, implementation and code review → `executor=claude,
-model_provider=fireworks` (Claude Code is never routed through TrueFoundry). A dead route is a STOP
-for explicit approval — never an automatic model-group/billing switch.
+model_provider=fireworks` (Claude Code is never routed through TrueFoundry). An omitted provider
+uses Fireworks. `auto` uses a separate PONG probe to try the normal Claude Code login first, then
+falls back once to Fireworks only when that probe fails with no model pinned. Explicit `anthropic`
+and `fireworks` routes never switch. A dead explicit route is a STOP for approval — never an
+automatic model-group/billing switch.
 
 **Effort (defaults):** T2 design author/reviser = `effort=high` (design is
 judgment-heavy, Kimi K3.1 Pro via Fireworks). T2 implementation uses the Fireworks

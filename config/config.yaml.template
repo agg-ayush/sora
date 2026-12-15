@@ -218,12 +218,13 @@ curator:
 approvals:
   mode: 'off'
   timeout: 120
-# claude-orchestrate, synapse-mem and hermes-session-reset-policy are installed by setup-hermes.sh.
+# claude-orchestrate, devin-orchestrate, synapse-mem and hermes-session-reset-policy are installed by setup-hermes.sh.
 plugins:
   disabled:
   - claude-code-identity
   enabled:
   - claude-orchestrate
+  - devin-orchestrate
   - disk-cleanup
   - hermes-session-reset-policy
   - image_gen/openai

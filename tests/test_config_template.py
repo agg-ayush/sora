@@ -67,8 +67,8 @@ class ConfigTemplateTest(unittest.TestCase):
         model = "accounts/fireworks/models/kimi-k3p1-pro"
         self.assertIn(f'data["model"] = "{model}"', script)
         self.assertIn(f"ANTHROPIC_MODEL={model}", script)
-        self.assertIn("alias claudek3='unset ANTHROPIC_CUSTOM_HEADERS ANTHROPIC_API_KEY_BACKUP BACKUP_ANTHROPIC_API_KEY;", script)
-        self.assertIn(f"CLAUDE_CONFIG_DIR=$K3_DIR", script)
+        self.assertIn("alias claude-fireworks='unset ANTHROPIC_CUSTOM_HEADERS ANTHROPIC_API_KEY_BACKUP BACKUP_ANTHROPIC_API_KEY;", script)
+        self.assertIn(f"CLAUDE_CONFIG_DIR=$FIREWORKS_DIR", script)
         self.assertNotIn("ANTHROPIC_MODEL=accounts/fireworks/models/kimi-k3\n", script)
 
     def test_generic_routing_has_no_company_providers(self):

@@ -187,7 +187,7 @@ DIFFED_LITERAL = (
     "hermes_plugins.installed",
     "claude_plugins",
     "claude_plugins_legacy_config",
-    "claude_plugins_k3_config",
+    "claude_plugins_fireworks_config",
     "claude_mcp_servers",
     "mcp_servers",
     "model_aliases",
@@ -221,7 +221,7 @@ def _fp(**sets):
         "hermes_plugins": {"enabled": ["e"], "disabled": ["d"], "installed": ["i"]},
         "claude_plugins": ["c"],
         "claude_plugins_legacy_config": ["cs"],
-        "claude_plugins_k3_config": ["k3"],
+        "claude_plugins_fireworks_config": ["k3"],
         "claude_mcp_servers": ["cm"],
         "mcp_servers": ["m"],
         "model_aliases": ["ma"],
@@ -404,6 +404,14 @@ class StateAuditStepTest(unittest.TestCase):
         self.assertIsNone(self.call(_fp()))
         self.assertEqual(self.read_baseline()["claude_plugins_legacy_config"], ["cs"])
 
+    def test_legacy_k3_plugin_baseline_field_is_preserved(self):
+        baseline = _fp()
+        del baseline["claude_plugins_fireworks_config"]
+        baseline["claude_plugins_k3_config"] = ["k3"]
+        self.baseline.write_text(json.dumps(baseline))
+        self.assertIsNone(self.call(_fp()))
+        self.assertEqual(self.read_baseline()["claude_plugins_fireworks_config"], ["k3"])
+
     def test_inner_wrong_shape_baseline_rebaselines(self):
         self.assertEqual(len(set(DIFFED_LITERAL)), 13)
         self.assertEqual(set(DIFFED_LITERAL), set(hygiene.DIFFED_SETS))
@@ -419,7 +427,7 @@ class StateAuditStepTest(unittest.TestCase):
             ({"hermes_plugins": {"installed": [1]}}, ["hermes_plugins.installed"]),
             ({"claude_plugins": {"a": True}}, ["claude_plugins"]),
             ({"claude_plugins_legacy_config": 5}, ["claude_plugins_legacy_config"]),
-            ({"claude_plugins_k3_config": 5}, ["claude_plugins_k3_config"]),
+            ({"claude_plugins_fireworks_config": 5}, ["claude_plugins_fireworks_config"]),
             ({"claude_mcp_servers": [None]}, ["claude_mcp_servers"]),
             ({"mcp_servers": "a"}, ["mcp_servers"]),
             ({"model_aliases": {"fast": "x"}}, ["model_aliases"]),
