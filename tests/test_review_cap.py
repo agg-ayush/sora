@@ -263,7 +263,7 @@ class EndToEndStubTest(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
             args = {"prompt": "run pr-review-toolkit", "workdir": tmp, "executor": "claude",
-                    "kanban_task_id": "t_cccc0003"}
+                    "model_provider": "fireworks", "kanban_task_id": "t_cccc0003"}
             with patch.object(co, "_tasks_root", lambda: root), \
                  patch.object(co, "get_hermes_home", return_value=root), \
                  patch.object(co, "_session_exists", return_value=False), \

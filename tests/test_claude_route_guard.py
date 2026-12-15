@@ -40,6 +40,9 @@ class ClaudeRouteGuardTest(unittest.TestCase):
 
     def _fake_run(self, cmd, timeout=None):
         self.captured.append(cmd)
+        if "claude" in cmd and "-p" in cmd and cmd[:1] != ["tmux"]:
+            stdout = json.dumps({"type": "result", "is_error": False, "result": "PONG"})
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     def _start(self, env=None, **overrides):
@@ -132,22 +135,24 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         self.assertRefused(res)
 
     def test_brief_text_naming_truefoundry_does_not_trip_the_guard(self):
-        res = self._start(model_provider="fireworks", prompt="document https://<llm-gateway>.truefoundry.cloud/api/llm billing")
+        res = self._start(prompt="document https://<llm-gateway>.truefoundry.cloud/api/llm billing", model_provider="fireworks")
         self.assertTrue(res.get("ok"), res)
         self.assertEqual(len(self._launch_cmds()), 1)
 
-    def test_default_provider_is_fireworks_kimi_k3p1(self):
+    def test_default_provider_uses_direct_claude(self):
         res = self._start()
         self.assertTrue(res.get("ok"), res)
         cmd = self._launch_cmds()[0][-1]
-        self.assertIn(f"ANTHROPIC_BASE_URL={claude_orchestrate.FIREWORKS_BASE_URL}", cmd)
-        self.assertIn(f"ANTHROPIC_MODEL={claude_orchestrate.FIREWORKS_MODEL}", cmd)
+        self.assertNotIn(f"ANTHROPIC_BASE_URL={claude_orchestrate.FIREWORKS_BASE_URL}", cmd)
+        self.assertNotIn("export CLAUDE_CONFIG_DIR=", cmd)
         self.assertNotIn("truefoundry.cloud", cmd)
+        meta = json.loads((self.artifact_dir / "meta.json").read_text())
+        self.assertEqual(meta["model_provider"], "anthropic")
 
     def test_fireworks_preseeds_isolated_session_dialog_state(self):
         res = self._start(model_provider="fireworks")
         self.assertTrue(res.get("ok"), res)
-        state = json.loads((self.artifact_dir / "claude-k3-config" / ".claude.json").read_text())
+        state = json.loads((self.artifact_dir / "claude-code-fireworks" / ".claude.json").read_text())
         self.assertTrue(state["hasCompletedOnboarding"])
         self.assertTrue(state["bypassPermissionsModeAccepted"])
         self.assertTrue(state["projects"][str(self.workdir.resolve())]["hasTrustDialogAccepted"])
@@ -168,7 +173,7 @@ class ClaudeRouteGuardTest(unittest.TestCase):
             "ANTHROPIC_API_KEY_BACKUP": "OLD_BACKUP",
             "BACKUP_ANTHROPIC_API_KEY": "OLDER_BACKUP",
             "ANTHROPIC_CUSTOM_HEADERS": "x-tfy-api-key: SECRET",
-        })
+        }, model_provider="fireworks")
         self.assertTrue(res.get("ok"), res)
         cmd = self._launch_cmds()[0][-1]
         self.assertIn("unset ANTHROPIC_API_KEY_BACKUP BACKUP_ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS", cmd)
@@ -185,7 +190,7 @@ class ClaudeRouteGuardTest(unittest.TestCase):
 
     def test_missing_key_precedes_artifacts_and_worktree_then_retry_succeeds(self):
         subprocess.run(["git", "init", "-q"], cwd=self.workdir, check=True)
-        missing = self._start(env={"FIREWORKS_API_KEY": ""}, worktree="retry-wt")
+        missing = self._start(env={"FIREWORKS_API_KEY": ""}, worktree="retry-wt", model_provider="fireworks")
         self.assertFalse(missing.get("ok"), missing)
         self.assertIn("FIREWORKS_API_KEY", missing["error"])
         self.assertEqual(self.captured, [])
@@ -193,14 +198,14 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         self.assertFalse((self.artifact_dir / "outcome.md").exists())
         self.assertFalse((self.artifact_dir.parent / claude_orchestrate.WORKTREES_DIRNAME).exists())
 
-        with_key = self._start(env={"FIREWORKS_API_KEY": "DUMMY_FW"}, worktree="retry-wt")
+        with_key = self._start(env={"FIREWORKS_API_KEY": "DUMMY_FW"}, worktree="retry-wt", model_provider="fireworks")
         self.assertTrue(with_key.get("ok"), with_key)
         self.assertEqual(len(self._launch_cmds()), 1)
         self.assertEqual(json.loads((self.artifact_dir / "meta.json").read_text())["model"], claude_orchestrate.FIREWORKS_MODEL)
 
     def test_state_failure_precedes_worktree_then_retry_trusts_execution_dir(self):
         subprocess.run(["git", "init", "-q"], cwd=self.workdir, check=True)
-        real_update = claude_orchestrate._update_k3_state
+        real_update = claude_orchestrate._update_fireworks_state
         attempted_paths = []
 
         def fail_once(k3_config, rundir, fireworks_key):
@@ -209,8 +214,8 @@ class ClaudeRouteGuardTest(unittest.TestCase):
                 return "K3 state is locked by another launch"
             return real_update(k3_config, rundir, fireworks_key)
 
-        with patch.object(claude_orchestrate, "_update_k3_state", side_effect=fail_once):
-            failed = self._start(worktree="retry-state-wt")
+        with patch.object(claude_orchestrate, "_update_fireworks_state", side_effect=fail_once):
+            failed = self._start(worktree="retry-state-wt", model_provider="fireworks")
             self.assertFalse(failed.get("ok"), failed)
             self.assertIn("locked", failed["error"])
             self.assertEqual(self.captured, [])
@@ -218,33 +223,33 @@ class ClaudeRouteGuardTest(unittest.TestCase):
             self.assertFalse((self.artifact_dir / "outcome.md").exists())
             self.assertFalse((self.artifact_dir.parent / claude_orchestrate.WORKTREES_DIRNAME).exists())
 
-            retried = self._start(worktree="retry-state-wt")
+            retried = self._start(worktree="retry-state-wt", model_provider="fireworks")
             self.assertTrue(retried.get("ok"), retried)
 
         expected = (self.workdir.parent / claude_orchestrate.WORKTREES_DIRNAME / "retry-state-wt").resolve()
         self.assertEqual(attempted_paths, [expected, expected])
-        state = json.loads((self.artifact_dir / "claude-k3-config" / ".claude.json").read_text())
+        state = json.loads((self.artifact_dir / "claude-code-fireworks" / ".claude.json").read_text())
         self.assertEqual(set(state["projects"]), {str(expected)})
         self.assertTrue(state["projects"][str(expected)]["hasTrustDialogAccepted"])
         self.assertIn(f"cd {shlex.quote(str(expected))}", self._launch_cmds()[0][-1])
 
     def test_stale_k3_lock_file_is_reused_immediately(self):
         with tempfile.TemporaryDirectory() as tmp:
-            k3 = Path(tmp) / "claude-k3-config"
+            k3 = Path(tmp) / "claude-code-fireworks"
             k3.mkdir()
             lock_path = k3 / ".state-update.lock"
             lock_path.write_bytes(b"stale owner\n")
             with patch("time.sleep", side_effect=AssertionError("waited on a stale lock file")):
-                self.assertIsNone(claude_orchestrate._update_k3_state(k3, "/repo/one", "DUMMY_FW"))
+                self.assertIsNone(claude_orchestrate._update_fireworks_state(k3, "/repo/one", "DUMMY_FW"))
                 first = json.loads((k3 / ".claude.json").read_text())
-                self.assertIsNone(claude_orchestrate._update_k3_state(k3, "/repo/one", "DUMMY_FW"))
+                self.assertIsNone(claude_orchestrate._update_fireworks_state(k3, "/repo/one", "DUMMY_FW"))
                 self.assertEqual(json.loads((k3 / ".claude.json").read_text()), first)
             self.assertTrue(lock_path.exists())
             self.assertEqual(set(first["projects"]), {"/repo/one"})
 
     def test_k3_state_lock_is_held_through_atomic_replace(self):
         with tempfile.TemporaryDirectory() as tmp:
-            k3 = Path(tmp) / "claude-k3-config"
+            k3 = Path(tmp) / "claude-code-fireworks"
             k3.mkdir()
             lock_path = k3 / ".state-update.lock"
             real_replace = os.replace
@@ -257,7 +262,7 @@ class ClaudeRouteGuardTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with patch.object(claude_orchestrate.os, "replace", side_effect=checked_replace):
-                self.assertIsNone(claude_orchestrate._update_k3_state(k3, "/repo", "DUMMY_FW"))
+                self.assertIsNone(claude_orchestrate._update_fireworks_state(k3, "/repo", "DUMMY_FW"))
             probe = self._try_lock_file(lock_path)
             self.assertIsNotNone(probe, "state lock was not released after update")
             probe.close()
@@ -265,20 +270,20 @@ class ClaudeRouteGuardTest(unittest.TestCase):
     def test_invalid_k3_state_is_refused_before_artifacts(self):
         for raw in ("{broken", json.dumps({"projects": None}), json.dumps({"customApiKeyResponses": {"approved": None}})):
             with self.subTest(state=raw):
-                k3 = self.artifact_dir / "claude-k3-config"
+                k3 = self.artifact_dir / "claude-code-fireworks"
                 k3.mkdir(exist_ok=True)
                 (k3 / ".claude.json").write_text(raw)
-                res = self._start()
+                res = self._start(model_provider="fireworks")
                 self.assertFalse(res.get("ok"), res)
-                self.assertIn("invalid K3 state", res["error"])
+                self.assertIn("invalid Fireworks state", res["error"])
                 self.assertFalse((self.artifact_dir / "status.md").exists())
                 self.assertFalse((self.artifact_dir / "outcome.md").exists())
 
     def test_k3_updates_merge_distinct_project_trust_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
-            k3 = Path(tmp) / "claude-k3-config"
-            self.assertIsNone(claude_orchestrate._update_k3_state(k3, "/repo/one", "DUMMY_FW"))
-            self.assertIsNone(claude_orchestrate._update_k3_state(k3, "/repo/two", "DUMMY_FW"))
+            k3 = Path(tmp) / "claude-code-fireworks"
+            self.assertIsNone(claude_orchestrate._update_fireworks_state(k3, "/repo/one", "DUMMY_FW"))
+            self.assertIsNone(claude_orchestrate._update_fireworks_state(k3, "/repo/two", "DUMMY_FW"))
             state = json.loads((k3 / ".claude.json").read_text())
             self.assertEqual(set(state["projects"]), {"/repo/one", "/repo/two"})
             self.assertTrue(all(project["hasTrustDialogAccepted"] for project in state["projects"].values()))
@@ -297,7 +302,7 @@ class NativeClaudeStatusTest(unittest.TestCase):
     def test_active_k3_status_precedes_legacy_status_for_reused_task_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             legacy = Path(tmp) / "claude-seatbelt-config" / "sessions"
-            active = Path(tmp) / "claude-k3-config" / "sessions"
+            active = Path(tmp) / "claude-code-fireworks" / "sessions"
             legacy.mkdir(parents=True)
             active.mkdir(parents=True)
             (legacy / "legacy.json").write_text(json.dumps({"tmux": "t2-reused:1.0", "status": "idle"}))

@@ -8,11 +8,14 @@ log() { echo "[setup-hermes] $*"; }
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 CLAUDE_HOME="$HOME/.claude"
-K3_DIR="$HERMES_HOME/claude-k3-config"
+FIREWORKS_DIR="$HERMES_HOME/claude-code-fireworks"
 IS_MAC=false
 [ "$(uname -s)" = "Darwin" ] && IS_MAC=true
 # shellcheck source=devbox/platform.sh
 . "$REPO_DIR/devbox/platform.sh"
+# shellcheck source=scripts/claude-fireworks-config.sh
+. "$REPO_DIR/scripts/claude-fireworks-config.sh"
+migrate_claude_fireworks_config "$HERMES_HOME"
 
 export PATH="$HOME/.local/bin:$PATH"
 
@@ -37,7 +40,7 @@ link_claude_skill() {
 
 link_claude_skills() {
   local src name public_skills
-  mkdir -p "$CLAUDE_HOME/skills" "$HERMES_HOME/cache" "$K3_DIR"
+  mkdir -p "$CLAUDE_HOME/skills" "$HERMES_HOME/cache" "$FIREWORKS_DIR"
   for src in "$REPO_DIR"/skills/claude/*; do
     if [ ! -d "$src" ] || [ ! -f "$src/SKILL.md" ]; then
       continue
@@ -64,8 +67,8 @@ link_claude_skills() {
       log "Claude Code $name source missing: $src"
     fi
   done
-  if [ ! -L "$K3_DIR/skills" ] || [ "$(readlink "$K3_DIR/skills")" != "$CLAUDE_HOME/skills" ]; then
-    link_claude_skill "$CLAUDE_HOME/skills" "$K3_DIR/skills"
+  if [ ! -L "$FIREWORKS_DIR/skills" ] || [ "$(readlink "$FIREWORKS_DIR/skills")" != "$CLAUDE_HOME/skills" ]; then
+    link_claude_skill "$CLAUDE_HOME/skills" "$FIREWORKS_DIR/skills"
   fi
 }
 
@@ -128,7 +131,7 @@ mkdir -p "$HERMES_HOME/plugins" \
          "$HERMES_HOME/agent-hooks" \
          "$CLAUDE_HOME/plugins" \
          "$CLAUDE_HOME/skills" \
-         "$K3_DIR"
+         "$FIREWORKS_DIR"
 
 # 2. Sidelined CLI tools: ruff, oxlint, smem
 if ! command -v ruff >/dev/null 2>&1; then
@@ -161,8 +164,11 @@ fi
 
 # 3. Hermes plugin + skills
 log "wiring claude-orchestrate plugin and tier skills"
-rm -rf "$HERMES_HOME/plugins/claude-orchestrate"
+rm -rf "$HERMES_HOME/plugins/claude-orchestrate" "$HERMES_HOME/plugins/devin-orchestrate"
 ln -sfn "$REPO_DIR/plugin" "$HERMES_HOME/plugins/claude-orchestrate"
+ln -sfn "$REPO_DIR/plugins/devin-orchestrate" "$HERMES_HOME/plugins/devin-orchestrate"
+rm -rf "$HERMES_HOME/skills/devin-orchestration"
+ln -sfn "$REPO_DIR/skills/devin-orchestration" "$HERMES_HOME/skills/devin-orchestration"
 for s in tier1-suborchestration tier2-orchestration; do
   rm -rf "$HERMES_HOME/skills/autonomous-ai-agents/$s" "$HERMES_HOME/skills/$s"
   ln -sfn "$REPO_DIR/skills/$s" "$HERMES_HOME/skills/autonomous-ai-agents/$s"
@@ -324,11 +330,13 @@ COMMON_SCRIPTS=(
   auth-canary-relay.py
   auth-canary.py
   auto_complete_merged.py
+  claude-fireworks-config.sh
   deny-guard.sh
   error-journal.py
   hermes-hygiene.py
   orphan-reaper.py
   pr-wait.py
+  setup-claude-k3.sh
   t3-stop-gate.py
   test-error-journal.py
   trilogy-aws-key.py
@@ -375,8 +383,8 @@ fi
 
 # 6. Claude Code config sync (shared rules, skills and plugins for the isolated Fireworks config)
 link_claude_skills
-[ -f "$CLAUDE_HOME/CLAUDE.md" ] && link_claude_skill "$CLAUDE_HOME/CLAUDE.md" "$K3_DIR/CLAUDE.md"
-link_claude_skill "$CLAUDE_HOME/plugins" "$K3_DIR/plugins"
+[ -f "$CLAUDE_HOME/CLAUDE.md" ] && link_claude_skill "$CLAUDE_HOME/CLAUDE.md" "$FIREWORKS_DIR/CLAUDE.md"
+link_claude_skill "$CLAUDE_HOME/plugins" "$FIREWORKS_DIR/plugins"
 
 # Copy patched pr-review-toolkit specialist if pr-review-toolkit is in cache
 for d in "$CLAUDE_HOME/plugins/cache/claude-plugins-official/pr-review-toolkit/"*; do
@@ -430,7 +438,7 @@ install_dev_process_plugin || log "WARNING: hermes-dev-process plugin install fa
 
 # Enable all installed Claude Code plugins in the isolated Fireworks settings.json
 if [ -f "$CLAUDE_HOME/plugins/installed_plugins.json" ]; then
-  python3 - "$CLAUDE_HOME/plugins/installed_plugins.json" "$K3_DIR/settings.json" <<'PY'
+  python3 - "$CLAUDE_HOME/plugins/installed_plugins.json" "$FIREWORKS_DIR/settings.json" <<'PY'
 import json, os, sys
 inst_path, k3_settings_path = sys.argv[1:3]
 installed = json.load(open(inst_path)).get("plugins", {})
