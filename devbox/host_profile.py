@@ -38,7 +38,8 @@ def existing_job_names(run=subprocess.run) -> set[str]:
 
 def remove_cron_jobs(names: set[str], run=subprocess.run) -> int:
     listed = run([hermes_bin(), "cron", "list", "--all"], capture_output=True, text=True, timeout=120)
-    if listed.returncode != 0:
+    listing_output = f"{listed.stdout or ''}\n{listed.stderr or ''}"
+    if listed.returncode != 0 or re.search(r"Cron store .* is NOT writable", listing_output):
         log(f"WARNING: could not list legacy cron jobs: {(listed.stderr or listed.stdout or '').strip()[-200:]}")
         return 1
     jobs = []

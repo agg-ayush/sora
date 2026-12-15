@@ -205,8 +205,8 @@ heals recoverable failure modes and kills genuinely IDLE tier tmux sessions
 - **Per-repo kanban boards** — each board is bound to its repo path via
   `default_workdir` (`hermes kanban boards create <slug> --default-workdir <repo>`
   or `boards set-default-workdir <slug> <repo>`). Slugs do NOT match repo basenames:
-  `/Users/ayush/Trilogy/app` → `learning-app`; `/Users/ayush/Trilogy/content` →
-  `alpha-learn-content-gen`. Resolve the board via `hermes kanban boards list --json`
+  `/srv/repos/storefront` → `storefront`; `/srv/repos/knowledge-base` →
+  `knowledge-base`. Resolve the board via `hermes kanban boards list --json`
   (match `default_workdir` to the repo path) and ALWAYS pass `--board <slug>`
   explicitly — never rely on the sticky active board (it drifts; caused tasks to
   land on the wrong repo's board).

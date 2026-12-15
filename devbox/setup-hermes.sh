@@ -234,10 +234,18 @@ def contains_owned(value):
     return False
 
 
+def path_exists(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 try:
-    artifacts = hook.exists() or hook.is_symlink()
+    artifacts = path_exists(hook)
     settings = {}
-    if settings_path.exists():
+    if path_exists(settings_path):
         settings = json.loads(settings_path.read_text())
         if not isinstance(settings, dict):
             raise ValueError("managed settings must be a JSON object")
@@ -296,7 +304,15 @@ def contains_owned(value):
     return False
 
 
-if settings_path.exists():
+def path_exists(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+if path_exists(settings_path):
     settings = json.loads(settings_path.read_text())
     hooks = settings.get("hooks", {})
     if isinstance(hooks, dict):
@@ -340,10 +356,10 @@ if changed:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-if hook.exists() or hook.is_symlink():
+if path_exists(hook):
     hook.unlink()
     changed = True
-if hook.exists() or hook.is_symlink() or contains_owned(settings.get("hooks", {}) if settings else {}):
+if path_exists(hook) or contains_owned(settings.get("hooks", {}) if settings else {}):
     raise SystemExit("legacy managed hook cleanup is incomplete")
 if changed:
     print("[setup-hermes] removed legacy managed provider hook")

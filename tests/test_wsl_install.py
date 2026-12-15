@@ -64,6 +64,10 @@ def _hermes_stub(calls: Path, state: Path) -> str:
         mkdir -p {state}
         case "$1 $2" in
           "cron list") [ -z "${{HERMES_STUB_CRON_LIST_FAIL:-}}" ] || {{ echo "cron list: boom" >&2; exit 1; }}
+            if [ -n "${{HERMES_STUB_CRON_LIST_STORE_READ_FAIL:-}}" ]; then
+              echo '⚠ Cron store /tmp/cron is NOT writable (Permission denied) — scheduled jobs are being skipped; fix permissions. See `hermes cron status`.'
+              exit 0
+            fi
             if [ -f {state}/cron ]; then
               if grep -q '|' {state}/cron; then
                 while IFS='|' read -r id name; do printf '  %s [scheduled]\n    Name: %s\n' "$id" "$name"; done < {state}/cron
@@ -497,6 +501,22 @@ class HostProfileStepTest(_SandboxCase):
         self.assertNotIn("sora-aws-keep-hot", remaining)
         self.assertIn("def45678|custom-job", remaining)
 
+    def test_legacy_cron_zero_exit_store_read_failure_propagates_then_retries(self):
+        sb = self.sandbox()
+        sb.state.mkdir()
+        (sb.state / "cron").write_text("abc12345|sora-aws-keep-hot\ndef45678|custom-job\n")
+
+        failed = self.run_step(sb, {"HERMES_STUB_CRON_LIST_STORE_READ_FAIL": "1"}, wsl=False)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("abc12345|sora-aws-keep-hot", (sb.state / "cron").read_text())
+        self.assertNotIn("host step done", failed.stdout)
+
+        retried = self.run_step(sb, wsl=False)
+        self.assertOk(retried)
+        remaining = (sb.state / "cron").read_text()
+        self.assertNotIn("sora-aws-keep-hot", remaining)
+        self.assertIn("def45678|custom-job", remaining)
+
     def test_legacy_cron_remove_failure_propagates_then_retries(self):
         sb = self.sandbox()
         sb.state.mkdir()
@@ -919,6 +939,14 @@ class BootstrapTest(_SandboxCase):
                 self.assertIsNone(forbidden.search(path.read_text(errors="replace")), path)
         self.assertFalse((_ROOT / "hosts" / "mac" / "launchd" / "com.devbox.tunnel.plist").exists())
 
+        tier_reference = (_ROOT / "docs" / "hermes-tiers-reference.md").read_text()
+        example_forbidden = re.compile(
+            r"trilogy|ticoons|ti-hiring|devfactory|promptlens|excitel|saml2aws|"
+            r"alpha-learn-content-gen|learning-app|/Users/ayush|/home/ubuntu",
+            re.I,
+        )
+        self.assertIsNone(example_forbidden.search(tier_reference))
+
     def test_existing_config_upgrade_removes_only_legacy_provider_entries(self):
         import yaml
 
@@ -1104,6 +1132,25 @@ class BootstrapTest(_SandboxCase):
         self.assertIn("block-truefoundry.sh", settings.read_text())
 
     @_chmod_denial_test
+    def test_managed_hook_cleanup_inaccessible_state_fails_then_retries(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        managed.chmod(0o444)
+        self.addCleanup(managed.chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+
+        managed.chmod(0o755)
+        self.assertTrue(legacy_hook.exists())
+        self.assertIn("block-truefoundry.sh", settings.read_text())
+
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    @_chmod_denial_test
     def test_managed_hook_cleanup_without_sudo_fails_then_retries(self):
         sb = self.make()
         managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
@@ -1162,11 +1209,15 @@ class BootstrapTest(_SandboxCase):
         self.assertNotIn("block-truefoundry.sh", settings.read_text())
 
     def test_chmod_denial_regressions_are_root_aware(self):
-        for name in (
+        names = (
             "test_managed_hook_cleanup_noop_without_sudo_succeeds",
+            "test_managed_hook_cleanup_malformed_command_without_sudo_fails_closed",
+            "test_managed_hook_cleanup_inaccessible_state_fails_then_retries",
             "test_managed_hook_cleanup_without_sudo_fails_then_retries",
             "test_denied_managed_settings_write_fails_then_retries",
-        ):
+        )
+        self.assertIn("test_managed_hook_cleanup_malformed_command_without_sudo_fails_closed", names)
+        for name in names:
             test = getattr(BootstrapTest, name)
             self.assertTrue(getattr(test, "__chmod_denial_test__", False), name)
             if os.geteuid() == 0:
