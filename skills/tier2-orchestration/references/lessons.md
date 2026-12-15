@@ -61,7 +61,7 @@ Long-form pitfalls and per-incident lessons. The main skill keeps one-line point
   for design sessions):
   ```python
   import json, pathlib
-  wt = "~/Trilogy/.orchestrate-worktrees/<branch>"  # the rundir
+  wt = "~/repo/.orchestrate-worktrees/<branch>"  # the rundir
   cfg = pathlib.Path.home()/".hermes"/"claude-code-fireworks"/".claude.json"
   d = json.loads(cfg.read_text())
   d.setdefault("projects", {}).setdefault(wt, {})["hasTrustDialogAccepted"] = True

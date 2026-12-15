@@ -134,7 +134,7 @@ def main():
             workdir = task.get("workdir") or ""
             if not workdir:
                 continue
-            # Extract org/repo from the workdir path (e.g. ~/Trilogy/app -> Trilogy/app)
+            # Extract org/repo from the workdir path (e.g. ~/acme/app -> acme/app)
             parts = workdir.rstrip("/").split("/")
             if len(parts) >= 2:
                 repo = f"{parts[-2]}/{parts[-1]}"

@@ -69,6 +69,6 @@ A reply to `Cronjob Response: <name> (job_id: <id>)` refers to exactly that ID. 
 
 ## Script drift and iteration alerts
 
-For `installed script differs from repo`, compare both directions and the actual repo path. The live script may be a valid host-specific migration; follow called scripts, check tracked history, run the read-only check before copying either direction. `saml2aws` is retired here; do not restore old auth scripts from a stale repo snapshot.
+For `installed script differs from repo`, compare both directions and the actual repo path. The live script may be a valid host-specific migration; follow called scripts, check tracked history, run the read-only check before copying either direction. Do not restore old auth scripts from a stale repo snapshot.
 
 `max_runtime=0s` can mean a kanban worker hit its iteration cap, not elapsed time. Check the worker outcome and new run ID/PID; a dispatcher can retry in the same worktree. `agent.max_turns` is not `delegation.max_iterations`; changing it affects new workers, not in-flight workers.

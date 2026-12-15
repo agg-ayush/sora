@@ -75,7 +75,7 @@ gateway-runs-there-permanently).
   cron names) at the new host's paths — copying a watchdog config verbatim
   from the source machine will report false failures against paths that
   don't exist remotely.
-- **An EC2 instance-profile role is not a personal admin role.** Verify `aws sts get-caller-identity` for the actual workload. `saml2aws` is retired in this setup; do not restore it or a password-file flow. Use the current AWS Identity Center/role-assumption procedure in `aws-devfactory-operations` if a personal role is needed.
+- **An EC2 instance-profile role is not a personal admin role.** Verify `aws sts get-caller-identity` for the actual workload. Use the current AWS Identity Center/role-assumption procedure if a personal role is needed; do not restore a password-file flow.
 - **Shell dotfile customizations (aliases, functions, exports in
   `.zshrc`/`.bashrc`) are not part of any Hermes/CLI backup at all** — they
   are OS-shell state, not app state. Grep the source machine's shell rc file

@@ -121,7 +121,7 @@ type afterward). Correct approach:
 
 ```python
 import yaml
-p = '/Users/ayush/.hermes/config.yaml'   # confirm actual path via `hermes config path`
+p = '/Users/<name>/.hermes/config.yaml'   # confirm actual path via `hermes config path`
 d = yaml.safe_load(open(p))
 d['skills']['disabled'] = ['skill-one', 'skill-two', 'skill-three']  # real list, not comma string
 yaml.safe_dump(d, open(p, 'w'), default_flow_style=False, sort_keys=False)
@@ -129,7 +129,7 @@ yaml.safe_dump(d, open(p, 'w'), default_flow_style=False, sort_keys=False)
 
 Always verify the type after writing:
 ```bash
-python3 -c "import yaml; d=yaml.safe_load(open('/Users/ayush/.hermes/config.yaml')); v=d['skills']['disabled']; print(type(v).__name__, len(v))"
+python3 -c "import yaml; d=yaml.safe_load(open('/Users/<name>/.hermes/config.yaml')); v=d['skills']['disabled']; print(type(v).__name__, len(v))"
 ```
 Expect `list N`, not `str`.
 

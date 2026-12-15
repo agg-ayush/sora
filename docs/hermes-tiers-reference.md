@@ -170,10 +170,10 @@ step's own `model_provider` (never raw `claude -p`), direct Codex steps via the
 configured executor/model (`codex exec -m <bare-id>`). The routing summary, in short:
 design author/review, implementation and code review → `executor=claude,
 model_provider=fireworks` (Claude Code is never routed through TrueFoundry). An omitted provider
-uses `auto`: a separate PONG probe tries the normal Claude Code login first, then falls back once
-to Fireworks only when that probe fails with no model pinned. Explicit `anthropic` and `fireworks`
-routes never switch. A dead explicit route is a STOP for approval — never an automatic
-model-group/billing switch.
+uses Fireworks. `auto` uses a separate PONG probe to try the normal Claude Code login first, then
+falls back once to Fireworks only when that probe fails with no model pinned. Explicit `anthropic`
+and `fireworks` routes never switch. A dead explicit route is a STOP for approval — never an
+automatic model-group/billing switch.
 
 **Effort (defaults):** T2 design author/reviser = `effort=high` (design is
 judgment-heavy, Kimi K3.1 Pro via Fireworks). T2 implementation uses the Fireworks
@@ -205,8 +205,8 @@ heals recoverable failure modes and kills genuinely IDLE tier tmux sessions
 - **Per-repo kanban boards** — each board is bound to its repo path via
   `default_workdir` (`hermes kanban boards create <slug> --default-workdir <repo>`
   or `boards set-default-workdir <slug> <repo>`). Slugs do NOT match repo basenames:
-  `/Users/ayush/Trilogy/app` → `learning-app`; `/Users/ayush/Trilogy/content` →
-  `alpha-learn-content-gen`. Resolve the board via `hermes kanban boards list --json`
+  `/srv/repos/storefront` → `storefront-roadmap`; `/srv/repos/knowledge-base` →
+  `team-knowledge`. Resolve the board via `hermes kanban boards list --json`
   (match `default_workdir` to the repo path) and ALWAYS pass `--board <slug>`
   explicitly — never rely on the sticky active board (it drifts; caused tasks to
   land on the wrong repo's board).

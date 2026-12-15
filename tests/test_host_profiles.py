@@ -82,7 +82,7 @@ class HostProfileTest(unittest.TestCase):
                         self.fail(f"{p.relative_to(_ROOT)}:{lineno} matches {pat}: {line.strip()[:80]}")
 
     def test_no_numeric_chat_ids(self):
-        for p in _files(_HOSTS, _ROOT / "config", _ROOT / "scripts" / "watchdog.json.example", _ROOT / "scripts" / "aws-keep-hot-linux.sh"):
+        for p in _files(_HOSTS, _ROOT / "config", _ROOT / "scripts" / "watchdog.json.example"):
             for lineno, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
                 self.assertIsNone(_CHAT_ID.search(line), f"{p.relative_to(_ROOT)}:{lineno}: {line.strip()[:80]}")
 
@@ -98,8 +98,8 @@ class HostProfileTest(unittest.TestCase):
         for line in env.splitlines():
             if re.match(r"^\w*(KEY|TOKEN|AUTHORIZATION|SECRET|PASSWORD|CHAT|CHANNEL)\w*=.+", line):
                 self.fail(f"env.template must hold names only: {line.split('=')[0]}")
-        for name in ("TI_CONCERN_TELEGRAM_CHAT", "TELEGRAM_HOME_CHANNEL", "GOG_KEYRING_PASSWORD",
-                     "GITHUB_TOKEN", "NOTION_API_KEY", "PARALLEL_API_KEY", "RECALL_API_KEY", "SDE_SCREENING_GOOGLE_CLIENT_ID"):
+        for name in ("TELEGRAM_HOME_CHANNEL", "GOG_KEYRING_PASSWORD", "FIREWORKS_API_KEY",
+                     "GITHUB_TOKEN", "NOTION_API_KEY", "PARALLEL_API_KEY", "RECALL_API_KEY"):
             self.assertIn(name, declared)
         for prof in _PROFILES:
             for ref in re.findall(r"\$\{([A-Z0-9_]+)\}", (prof / "config-overrides.yaml").read_text()):
@@ -134,7 +134,7 @@ class HelperTest(unittest.TestCase):
     def test_create_args_agent_job_with_skills_and_workdir(self):
         a = host_profile.build_create_args(
             {"name": "y", "schedule": "0 * * * *", "prompt": "do it", "deliver": "local", "enabled": True,
-             "skills": ["gog-cli"], "workdir": "$HOME/ti-hiring"}
+             "skills": ["gog-cli"], "workdir": "$HOME/project"}
         )
         self.assertNotIn("--paused", a)
         self.assertEqual(a[a.index("--skill") + 1], "gog-cli")

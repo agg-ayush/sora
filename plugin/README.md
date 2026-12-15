@@ -10,14 +10,14 @@ Params: `task_id` (required), `prompt` (required), `workdir` (required),
 `worktree` (optional — name of a git worktree+branch to create off `workdir`
 and run in instead; omit to run in `workdir` directly), `dangerous` (bool,
 default `true` — passes `--dangerously-skip-permissions`), `model_provider`
-(optional — `auto` probes the normal Claude login and falls back to Fireworks once
-on direct failure with no model pinned; `anthropic` and `fireworks` select one route
-with no fallback). Fireworks state lives in `~/.hermes/claude-code-fireworks`; a real
+(optional — defaults to `fireworks`; `auto` probes the normal Claude login and falls back
+to Fireworks once on direct failure with no model pinned; `anthropic` and `fireworks` select
+one route with no fallback). Fireworks state lives in `~/.hermes/claude-code-fireworks`; a real
 legacy `claude-k3-config` is migrated without overwriting an existing target.
 
 Refuses if a tmux session named `task_id` already exists. Writes
 `prompt.md`/`status.md`/`meta.json` to
-`C:/Users/Ayush/AppData/Local/hermes/tasks/<task_id>/`, launches `claude` in
+`~/.hermes/tasks/<task_id>/`, launches `claude` in
 a detached tmux session sized 160x50, and pipes the pane to `tmux.log` in
 the artifact dir. The prompt is extended with an instruction for Claude to
 write its phase (`investigating`/`implementing`/`testing`/`blocked`/

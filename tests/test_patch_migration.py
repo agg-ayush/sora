@@ -1,6 +1,5 @@
 """One-time migration from the removed provider patch to the neutral replacements."""
 
-import hashlib
 import os
 import re
 import subprocess
@@ -67,7 +66,7 @@ def _tool_use_block(tool_id: Any, name: Any, tool_input: Any) -> dict[str, Any]:
 
 
 def _maybe_wrap_anthropic(
-    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None
+    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None
 ) -> Any:
     """Rewrap a plain OpenAI client in ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic Messages.
 
@@ -89,7 +88,7 @@ def _read_nous_auth() -> Optional[dict]:
     # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
     # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
     api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
-    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)
+    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)
 
 
 def _profile_declared_messages_wire(provider: str) -> Optional[str]:
@@ -116,103 +115,310 @@ def _profile_declared_messages_wire(provider: str) -> Optional[str]:
 }
 
 
-def _legacy_patch() -> str:
+def _deleted_patch(rel: str) -> str | None:
     deleting = subprocess.run(
-        ["git", "-C", str(ROOT), "log", "--diff-filter=D", "-1", "--format=%H", "--", LEGACY_REL],
+        ["git", "-C", str(ROOT), "log", "--diff-filter=D", "-1", "--format=%H", "--", rel],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
-    revision = f"{deleting}^:{LEGACY_REL}" if deleting else f"HEAD:{LEGACY_REL}"
-    return subprocess.run(["git", "-C", str(ROOT), "show", revision], capture_output=True, text=True, check=True).stdout
+    revision = f"{deleting}^:{rel}" if deleting else f"HEAD:{rel}"
+    result = subprocess.run(["git", "-C", str(ROOT), "show", revision], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _legacy_patch() -> str | None:
+    return _deleted_patch(LEGACY_REL)
+
+
+def _base_oauth_patch() -> str:
+    rel = "patches/anthropic-oauth-identity.patch"
+    change = subprocess.run(
+        ["git", "-C", str(ROOT), "log", "-1", "-S_CLAUDE_TEAMS_PROVIDERS", "--format=%H", "--", rel],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert change
+    return subprocess.run(
+        ["git", "-C", str(ROOT), "show", f"{change}^:{rel}"], capture_output=True, text=True, check=True,
+    ).stdout
 
 
 class ProviderPatchMigrationTest(unittest.TestCase):
-    def test_tool_id_patch_preserves_sanitization_contract(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            agent = Path(tmp) / "agent"
-            source = agent / "agent/anthropic_message_convert.py"
-            source.parent.mkdir(parents=True)
-            source.write_text(BASE_FILES["agent/anthropic_message_convert.py"])
-            subprocess.run(["git", "init", "-q"], cwd=agent, check=True)
-            subprocess.run(
-                ["git", "-C", str(agent), "apply", str(ROOT / "patches/truefoundry-tool-id.patch")],
-                check=True,
-            )
-            text = source.read_text()
-            start = text.index("def _sanitize_tool_id")
-            end = text.index("\ndef _tool_use_block", start)
-            namespace = {"hashlib": hashlib, "re": re}
-            exec(text[start:end], namespace)
-            clean = namespace["_sanitize_tool_id"]
+    def _checkout(self, root: Path):
+        agent = root / "agent"
+        home = root / "home"
+        home.mkdir()
+        for rel, content in BASE_FILES.items():
+            path = agent / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        subprocess.run(["git", "init", "-q"], cwd=agent, check=True)
+        return agent, home
 
-            self.assertEqual(clean("abc__thought__c2ln"), "abc")
-            self.assertEqual(clean("abc__thought__"), "abc")
-            self.assertEqual(clean("__thought__c2ln"), "tool_0")
-            self.assertEqual(clean(""), "tool_0")
-            self.assertEqual(clean("x" * 64), "x" * 64)
-            first = clean("x" * 65)
-            second = clean("y" * 65)
-            self.assertEqual((len(first), len(second)), (64, 64))
-            self.assertNotEqual(first, second)
+    def _apply(self, root: Path, agent: Path, patch_text: str, include: str | None = None):
+        patch = root / "seed.patch"
+        patch.write_text(patch_text)
+        command = ["git", "-C", str(agent), "apply"]
+        if include:
+            command.append(f"--include={include}")
+        command.append(str(patch))
+        subprocess.run(command, check=True)
 
-    def test_legacy_patch_is_reversed_before_required_neutral_patches(self):
+    def _run_apply(self, root: Path, agent: Path, home: Path, marked=False, repo_dir: Path = ROOT):
+        if marked:
+            (home / "migration.done").write_text("done\n")
+        text = SETUP.read_text()
+        start = text.index("_removed_provider_patch() {")
+        end = text.index("\napply_hermes_patches ||", start)
+        functions = root / "functions.sh"
+        functions.write_text(text[start:end])
+        env = {
+            **os.environ,
+            "REPO_DIR": str(repo_dir),
+            "HERMES_AGENT_DIR": str(agent),
+            "HERMES_HOME": str(home),
+            "HERMES_SKIP_PATCHES": "false",
+        }
+        command = f'PROVIDER_PATCH_MIGRATION="{home}/migration.done"; log() {{ printf "%s\\n" "$*"; }}; . "{functions}"; apply_hermes_patches'
+        return subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=60)
+
+    def _shallow_repo(self, root: Path) -> Path:
+        repo = root / "shallow-repo"
+        patches = repo / "patches"
+        patches.mkdir(parents=True)
+        (patches / "anthropic-oauth-identity.patch").write_text(
+            (ROOT / "patches" / "anthropic-oauth-identity.patch").read_text()
+        )
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "patches/anthropic-oauth-identity.patch"], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "shallow snapshot"],
+            cwd=repo, check=True,
+        )
+        return repo
+
+    def _deletion_without_parent_repo(self, root: Path) -> Path:
+        rel = "patches/truefoundry-tool-id.patch"
+        deleting = subprocess.run(
+            ["git", "-C", str(ROOT), "log", "--diff-filter=D", "-1", "--format=%H", "--", rel],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertTrue(deleting)
+        repo = root / "deletion-without-parent"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", f"file://{ROOT}"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "fetch", "-q", "--upload-pack=git -c uploadpack.allowFilter=true upload-pack",
+             "--depth=2", "--filter=blob:none", "origin", deleting],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "FETCH_HEAD"], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
+        detected = subprocess.run(
+            ["git", "-C", str(repo), "log", "--diff-filter=D", "-1", "--format=%H", "--", rel],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(detected, deleting, "git log must detect the deletion above the shallow boundary")
+        parent = subprocess.run(
+            ["git", "-C", str(repo), "show", f"{deleting}^:{rel}"], capture_output=True, text=True,
+        )
+        self.assertNotEqual(parent.returncode, 0, "the deleted patch blob must be unavailable")
+        return repo
+
+    def test_oauth_patch_is_generic_direct_anthropic_only(self):
+        text = (ROOT / "patches" / "anthropic-oauth-identity.patch").read_text()
+        for token in ("truefoundry", "promptlens", "trilogy", "_CLAUDE_TEAMS_PROVIDERS"):
+            self.assertNotIn(token, text.lower())
+        self.assertIn("api.anthropic.com", text)
+        self.assertIn("anthropic_route_is_oauth", text)
+        self.assertFalse((ROOT / "patches" / "truefoundry-tool-id.patch").exists())
+
+    def test_oauth_patch_applies_after_available_legacy_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            agent = root / "agent"
-            home = root / "home"
-            home.mkdir()
-            for rel, content in BASE_FILES.items():
-                path = agent / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content)
-            subprocess.run(["git", "init", "-q"], cwd=agent, check=True)
-            legacy = root / "legacy.patch"
-            legacy.write_text(_legacy_patch())
-            subprocess.run(["git", "-C", str(agent), "apply", str(legacy)], check=True)
+            agent, home = self._checkout(root)
+            legacy_text = _legacy_patch()
+            if legacy_text is not None:
+                self._apply(root, agent, legacy_text)
 
-            functions = root / "functions.sh"
-            text = SETUP.read_text()
-            names = ("_removed_provider_patch", "_reverse_removed_provider_patch", "apply_hermes_patches")
-            chunks = []
-            for name in names:
-                start = text.index(f"{name}() {{")
-                end = text.index("\n}\n", start) + 2
-                chunks.append(text[start:end])
-            functions.write_text("\n\n".join(chunks))
-            env = {
-                **os.environ,
-                "REPO_DIR": str(ROOT),
-                "HERMES_AGENT_DIR": str(agent),
-                "HERMES_HOME": str(home),
-                "HERMES_SKIP_PATCHES": "false",
-            }
-            command = f'PROVIDER_PATCH_MIGRATION="{home}/migration.done"; log() {{ printf "%s\\n" "$*"; }}; . "{functions}"; apply_hermes_patches'
-            first = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=60)
+            first = self._run_apply(root, agent, home)
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-            self.assertIn("reversed superseded provider patch", first.stdout)
+            if legacy_text is None:
+                self.assertNotIn("reversed superseded provider patch", first.stdout)
+            else:
+                self.assertIn("reversed superseded provider patch", first.stdout)
             self.assertTrue((home / "migration.done").exists())
             credentials = (agent / "agent/anthropic_credentials.py").read_text()
             endpoints = (agent / "agent/anthropic_endpoints.py").read_text()
             auxiliary = (agent / "agent/auxiliary_client.py").read_text()
             convert = (agent / "agent/anthropic_message_convert.py").read_text()
-            self.assertIn("_CLAUDE_TEAMS_PROVIDERS", credentials)
-            self.assertIn('host == "promptlens.trilogy.com"', credentials)
+            self.assertIn("_OAUTH_PROVIDERS", credentials)
             self.assertIn("is_native_anthropic_host(base_url)", credentials)
+            self.assertNotIn("promptlens", credentials)
             self.assertNotIn("seatbelt", endpoints)
-            self.assertIn(
-                'base_url_hostname(base_url or "") not in {"api.anthropic.com", "promptlens.trilogy.com"}',
-                endpoints,
-            )
+            self.assertIn('base_url_hostname(base_url or "") != "api.anthropic.com"', endpoints)
             self.assertIn("provider=provider", auxiliary)
-            self.assertIn("__thought__", convert)
-            for patch in ("anthropic-oauth-identity.patch", "truefoundry-tool-id.patch"):
-                subprocess.run(
-                    ["git", "-C", str(agent), "apply", "--reverse", "--check", str(ROOT / "patches" / patch)],
-                    capture_output=True, check=True,
-                )
+            self.assertEqual(convert, BASE_FILES["agent/anthropic_message_convert.py"])
+            subprocess.run(
+                ["git", "-C", str(agent), "apply", "--reverse", "--check", str(ROOT / "patches" / "anthropic-oauth-identity.patch")],
+                capture_output=True, check=True,
+            )
 
-            second = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=60)
+            second = self._run_apply(root, agent, home)
             self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
             self.assertNotIn("reversed superseded provider patch", second.stdout)
+
+    def test_base_oauth_patch_upgrades_to_generic_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent, home = self._checkout(root)
+            self._apply(root, agent, _base_oauth_patch(), include="agent/anthropic_credentials.py")
+            result = self._run_apply(root, agent, home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            subprocess.run(
+                ["git", "-C", str(agent), "apply", "--reverse", "--check", str(ROOT / "patches" / "anthropic-oauth-identity.patch")],
+                capture_output=True, check=True,
+            )
+            credentials = (agent / "agent/anthropic_credentials.py").read_text()
+            self.assertIn("_OAUTH_PROVIDERS", credentials)
+            self.assertNotIn("_CLAUDE_TEAMS_PROVIDERS", credentials)
+            self.assertNotIn("promptlens", credentials)
+
+    def test_audited_base_oauth_shape_upgrades_with_header_route_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent, home = self._checkout(root)
+            auxiliary = agent / "agent/auxiliary_client.py"
+            old_base = BASE_FILES["agent/auxiliary_client.py"]
+            old_base = old_base.replace(
+                "client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None\n",
+                "client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None\n",
+            )
+            old_base = old_base.replace(
+                "return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)\n",
+                "return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)\n",
+            )
+            auxiliary.write_text(old_base)
+            self._apply(root, agent, _base_oauth_patch())
+            migrated_shape = auxiliary.read_text().replace(
+                "def _maybe_wrap_anthropic(client_obj: Any, model: str, api_key: str, base_url: str,\n"
+                "                          api_mode: Optional[str] = None, *, provider: Optional[str] = None) -> Any:\n",
+                "def _maybe_wrap_anthropic(\n"
+                "    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None,\n"
+                "    *, provider: Optional[str] = None,\n"
+                ") -> Any:\n",
+            ).replace(
+                "return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, provider=req.provider)\n",
+                "return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route,\n"
+                "                             provider=req.provider)\n",
+            )
+            auxiliary.write_text(migrated_shape)
+            result = self._run_apply(root, agent, home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            credentials = (agent / "agent/anthropic_credentials.py").read_text()
+            endpoints = (agent / "agent/anthropic_endpoints.py").read_text()
+            self.assertIn("_OAUTH_PROVIDERS", credentials)
+            self.assertNotIn("_CLAUDE_TEAMS_PROVIDERS", credentials)
+            self.assertNotIn("promptlens", endpoints)
+            auxiliary_text = auxiliary.read_text()
+            self.assertIn("header_route: Optional[str] = None", auxiliary_text)
+            self.assertIn("provider=req.provider", auxiliary_text)
+            self.assertIn("is_oauth=anthropic_route_is_oauth(base_url, api_key, provider=provider)", auxiliary_text)
+
+    def test_removed_tool_id_patch_is_reversed_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                result = self._run_apply(root, agent, home, marked=marked)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                convert = (agent / "agent/anthropic_message_convert.py").read_text()
+                self.assertEqual(convert, BASE_FILES["agent/anthropic_message_convert.py"])
+                function_source = convert[convert.index("def _sanitize_tool_id"):convert.index("\ndef _tool_use_block")]
+                namespace = {"re": re}
+                exec(function_source, namespace)
+                sanitize = namespace["_sanitize_tool_id"]
+                self.assertEqual(sanitize("call__thought__legacy"), "call__thought__legacy")
+                self.assertEqual(sanitize("tool id"), "tool_id")
+
+    def test_shallow_history_rejects_legacy_tool_id_rewrite_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                repo = self._shallow_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                convert = (agent / "agent/anthropic_message_convert.py").read_text()
+                self.assertIn('tool_id.split("__thought__", 1)[0]', convert)
+                self.assertEqual(marked, (home / "migration.done").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "unreadable-file coverage requires an unprivileged user")
+    def test_shallow_history_rejects_unreadable_tool_id_file_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                (agent / "agent/anthropic_message_convert.py").chmod(0)
+                repo = self._shallow_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marked, (home / "migration.done").exists())
+
+    def test_deletion_without_parent_rejects_legacy_tool_id_rewrite_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                convert = agent / "agent/anthropic_message_convert.py"
+                repo = self._deletion_without_parent_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marked, (home / "migration.done").exists())
+                self.assertIn('tool_id.split("__thought__", 1)[0]', convert.read_text())
+
+    @unittest.skipIf(os.geteuid() == 0, "unreadable-file coverage requires an unprivileged user")
+    def test_deletion_without_parent_rejects_unreadable_tool_id_file_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                convert = agent / "agent/anthropic_message_convert.py"
+                convert.chmod(0)
+                repo = self._deletion_without_parent_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marked, (home / "migration.done").exists())
+
+    def test_shallow_history_allows_generic_tool_id_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent, home = self._checkout(root)
+            repo = self._shallow_repo(root)
+            result = self._run_apply(root, agent, home, repo_dir=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (agent / "agent/anthropic_message_convert.py").read_text(),
+                BASE_FILES["agent/anthropic_message_convert.py"],
+            )
 
 
 if __name__ == "__main__":

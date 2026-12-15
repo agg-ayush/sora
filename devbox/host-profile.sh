@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-profile step of setup-hermes.sh: installs the host-only state captured under hosts/<profile>/.
-# INSTALL-IF-ABSENT ONLY. Never overwrites, restarts, enables or disables anything that already exists.
+# Installs missing state and removes exact legacy managed entries.
 #
 # Inputs (exported by setup-hermes.sh, or set by hand for a dry run on a scratch HOME):
 #   REPO_DIR, HERMES_HOME, FRESH_CONFIG=true (config.yaml was created from the template in this run)
@@ -35,6 +35,27 @@ PY=python3
 [ -x "${HERMES_AGENT_DIR:-$HERMES_HOME/hermes-agent}/venv/bin/python" ] && PY="${HERMES_AGENT_DIR:-$HERMES_HOME/hermes-agent}/venv/bin/python"
 MAC_FLAG=()
 [ "$HOST_PROFILE" = mac ] && MAC_FLAG=(--mac)
+
+if [ "$HOST_PROFILE" = mac ] && command -v launchctl >/dev/null 2>&1; then
+  AGENT_DIR="$HOME/Library/LaunchAgents"
+  for legacy_agent in com.devbox.tunnel com.ayush.excitel-location-watcher; do
+    if [ -e "$AGENT_DIR/$legacy_agent.plist" ] || [ -L "$AGENT_DIR/$legacy_agent.plist" ]; then
+      if ! launchctl bootout "gui/$(id -u)/$legacy_agent" 2>/dev/null; then
+        if print_output="$(launchctl print "gui/$(id -u)/$legacy_agent" 2>&1)"; then
+          log "WARNING: could not unload $legacy_agent; keeping its plist for retry"
+          continue
+        fi
+        if [[ "$print_output" != *"Could not find service"* ]]; then
+          log "ERROR: could not inspect $legacy_agent after bootout failed; keeping its plist for retry"
+          exit 4
+        fi
+      fi
+      rm -f -- "$AGENT_DIR/$legacy_agent.plist" \
+        || { log "ERROR: could not remove $legacy_agent plist; rerun host setup to retry"; exit 4; }
+      log "removed legacy LaunchAgent $legacy_agent"
+    fi
+  done
+fi
 
 # 1. Host-only scripts -> ~/.hermes/scripts (real copies: Hermes refuses symlinked cron scripts).
 mkdir -p "$HERMES_HOME/scripts"
@@ -104,6 +125,10 @@ if [ -f "$PROFILE_DIR/plugins.txt" ] && command -v hermes >/dev/null 2>&1; then
 fi
 
 # 4. Cron jobs: created only when no job with that name exists (recorded enabled/paused state kept).
+if command -v hermes >/dev/null 2>&1; then
+  "$PY" "$HELPER" remove-cron sora-aws-keep-hot mac-aws-keep-hot ti-hiring-afk-supervisor \
+    || { log "ERROR: legacy cron removal failed; rerun host setup to retry"; exit 4; }
+fi
 if [ -f "$PROFILE_DIR/cron-jobs.json" ] && command -v hermes >/dev/null 2>&1; then
   "$PY" "$HELPER" cron "$PROFILE_DIR/cron-jobs.json" ${MAC_FLAG[@]+"${MAC_FLAG[@]}"} \
     || log "WARNING: cron job step errored; continuing"

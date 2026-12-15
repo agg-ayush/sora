@@ -70,8 +70,8 @@ class DirectFirstRoutingTest(unittest.TestCase):
              patch.dict(os.environ, env, clear=True):
             return claude_orchestrate._start(args)
 
-    def test_default_direct_success_never_touches_fireworks(self):
-        result = self._start(env={"FIREWORKS_API_KEY": ""})
+    def test_auto_direct_success_never_touches_fireworks(self):
+        result = self._start(model_provider="auto", env={"FIREWORKS_API_KEY": ""})
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(len(self._probes()), 1)
         self.assertNotIn("implement the requested task", " ".join(self._probes()[0]))
@@ -83,9 +83,9 @@ class DirectFirstRoutingTest(unittest.TestCase):
         self.assertEqual(meta["model_provider"], "anthropic")
         self.assertFalse((self.artifact_dir / "claude-code-fireworks").exists())
 
-    def test_default_direct_failure_falls_back_to_fireworks_once(self):
+    def test_auto_direct_failure_falls_back_to_fireworks_once(self):
         self.probe_returncode = 1
-        result = self._start()
+        result = self._start(model_provider="auto")
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(len(self._probes()), 1)
         self.assertEqual(len(self._launch_cmds()), 1)
@@ -106,7 +106,7 @@ class DirectFirstRoutingTest(unittest.TestCase):
 
     def test_zero_exit_error_probe_falls_back_to_fireworks(self):
         self.probe_is_error = True
-        result = self._start()
+        result = self._start(model_provider="auto")
         self.assertTrue(result.get("ok"), result)
         meta = json.loads((self.artifact_dir / "meta.json").read_text())
         self.assertEqual(meta["model_provider"], "fireworks")

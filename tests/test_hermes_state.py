@@ -674,7 +674,7 @@ class CompareTest(unittest.TestCase):
 
     def test_compare_sora_vs_wsl_gateway_profile_jobs(self):
         seed = _MANIFEST
-        jobs = ["sora-host-liveness", "sora-aws-keep-hot", "ti-hiring-afk-supervisor", "hermes-hygiene"]
+        jobs = ["sora-host-liveness", "hermes-hygiene"]
         a = _fp(platforms=["gateway", "linux", "sora"], cron_jobs=sorted(jobs))
         b = _fp(platforms=["gateway", "linux", "wsl"], cron_jobs=["hermes-hygiene"])
         self.assertEqual(self._compare(a, b, seed)[0], 0)
@@ -1412,7 +1412,7 @@ class RewriteUnitTest(unittest.TestCase):
             ("agent-hooks/**", "agent-hooks/a/b", True),
             ("agent-hooks/**", "agent-hooksx", False),
             ("agent-hooks/**", "agent-hooks.bak/x", False),
-            ("skills/devops/aws-devfactory-operations/**", "skills/devops/aws-devfactory-operations", True),
+            ("skills/software-development/design/**", "skills/software-development/design", True),
             ("scripts/*", "scripts/a.py", True),
             ("scripts/*", "scripts/a/b", False),
             ("scripts/*", "scripts", False),
@@ -1437,12 +1437,8 @@ class RewriteUnitTest(unittest.TestCase):
         for host_script in (_ROOT / "hosts").glob("*/scripts/*"):
             collected.add(f"scripts/{host_script.name}")
         for need in (
-            "scripts/aws-keep-hot.sh",
-            "scripts/aws-creds-refresh-linux.sh",
-            "scripts/aws-keep-hot-linux.sh",
             "scripts/hermes-hygiene.py",
             "agent-hooks/red-gate.py",
-            "skills/devops/aws-devfactory-operations",
         ):
             self.assertIn(need, collected)
         self.assertFalse([p for p in collected if "$" in p])
@@ -1477,6 +1473,44 @@ class RewriteUnitTest(unittest.TestCase):
 
 
 class RestoreScriptsTest(RestoreBase):
+    def test_pre_cleanup_bundle_does_not_recreate_company_managed_paths(self):
+        sb = self.sb
+        legacy_scripts = (
+            "scripts/trilogy-aws-key.py",
+            "scripts/aws-creds-refresh.sh",
+            "scripts/aws-creds-refresh-linux.sh",
+            "scripts/aws-keep-hot.sh",
+            "scripts/aws-keep-hot-linux.sh",
+            "scripts/aws-token-refresh-hook.sh",
+            "scripts/excitel-location-watcher.sh",
+            "scripts/ti-concern-watcher-loop.sh",
+            "scripts/ti-concern-watcher.py",
+            "agent-hooks/aws-token-refresh.sh",
+        )
+        legacy_skills = (
+            "skills/trilogy-operations",
+            "skills/ti-hiring-operations",
+            "skills/ticoons",
+            "skills/ticoons-revenue",
+            "skills/devops/devfactory-operations",
+            "skills/devops/aws-devfactory-operations",
+        )
+        b = Bundle(source_home=str(sb.home))
+        b.dir("hermes/scripts")
+        for rel in legacy_scripts:
+            b.file(f"hermes/{rel}", "legacy")
+        for rel in legacy_skills:
+            b.dir(f"hermes/{rel}").file(f"hermes/{rel}/SKILL.md", "legacy")
+        b.dir("hermes/skills/custom").file("hermes/skills/custom/SKILL.md", "keep")
+        b.file("hermes/scripts/mine.sh", "keep")
+        b.write(self.F)
+        code, out, err = self.restore()
+        self.assertEqual(code, 0, out + err)
+        for rel in (*legacy_scripts, *legacy_skills):
+            self.assertFalse(os.path.lexists(sb.hermes / rel), rel)
+        self.assertEqual((sb.hermes / "skills/custom/SKILL.md").read_text(), "keep")
+        self.assertEqual((sb.hermes / "scripts/mine.sh").read_text(), "keep")
+
     def test_restore_skip_covers_repo_script_in_restore(self):
         sb = self.sb
         self.put("hermes", "scripts/orphan-reaper.py", "dest-version")
@@ -1526,28 +1560,28 @@ class RestoreScriptsTest(RestoreBase):
                 "scripts/hermes-hygiene.py": "dest-hy",
                 "scripts/state-manifest.yaml": "dest-sm",
                 "agent-hooks/red-gate.py": "dest-rg",
-                "skills/devops/aws-devfactory-operations/SKILL.md": "dest-skill",
+                "plugins/claude-orchestrate/plugin.yaml": "dest-plugin",
             }
             for rel, text in before.items():
                 self.put("hermes", rel, text)
             os.chmod(sb.hermes / "agent-hooks", 0o755)
-            os.chmod(sb.hermes / "skills/devops/aws-devfactory-operations", 0o755)
+            os.chmod(sb.hermes / "plugins/claude-orchestrate", 0o755)
             b = Bundle(source_home=str(sb.home))
-            b.dir("hermes/scripts").dir("hermes/agent-hooks", mode=0o700).dir("hermes/skills")
-            b.dir("hermes/skills/devops").dir("hermes/skills/devops/aws-devfactory-operations", mode=0o700)
-            for rel in list(before) + ["scripts/aws-keep-hot.sh", "scripts/mine.sh"]:
+            b.dir("hermes/scripts").dir("hermes/agent-hooks", mode=0o700).dir("hermes/plugins")
+            b.dir("hermes/plugins/claude-orchestrate", mode=0o700)
+            for rel in list(before) + ["scripts/orphan-reaper.py", "scripts/mine.sh"]:
                 b.file(f"hermes/{rel}", f"bundle-{rel}")
             b.write(self.F)
             code, out, err = self.restore()
             self.assertEqual(code, 0, out + err)
             for rel, text in before.items():
                 self.assertEqual((sb.hermes / rel).read_text(), text, rel)
-            self.assertFalse((sb.hermes / "scripts/aws-keep-hot.sh").exists())
+            self.assertFalse((sb.hermes / "scripts/orphan-reaper.py").exists())
             self.assertEqual((sb.hermes / "scripts/mine.sh").read_text(), "bundle-scripts/mine.sh")
-            for rel in list(before) + ["scripts/aws-keep-hot.sh", "agent-hooks", "skills/devops/aws-devfactory-operations"]:
+            for rel in list(before) + ["scripts/orphan-reaper.py", "agent-hooks", "plugins/claude-orchestrate"]:
                 self.assertRegex(out, rf"skipped \(host-profile managed\) {re.escape(rel)}\n", rel)
             self.assertEqual(stat_mode(sb.hermes / "agent-hooks"), 0o755)
-            self.assertEqual(stat_mode(sb.hermes / "skills/devops/aws-devfactory-operations"), 0o755)
+            self.assertEqual(stat_mode(sb.hermes / "plugins/claude-orchestrate"), 0o755)
             shutil.rmtree(sb.hermes / "agent-hooks")
             self.assertEqual(self.restore()[0], 0)
             self.assertFalse((sb.hermes / "agent-hooks").exists())

@@ -2,11 +2,11 @@
 # This is the Claude Code config for Kimi K3.1 Pro sessions (routed via Fireworks).
 # The plugin sets CLAUDE_CONFIG_DIR=~/.hermes/claude-code-fireworks/ for the fireworks path.
 #
-# Mirror the user's real Claude Code settings + skills + plugins, with the
-# TF-gateway env vars removed (the plugin overrides ANTHROPIC_BASE_URL +
+# Mirror the user's real Claude Code settings + skills + plugins, with ambient
+# endpoint env vars removed (the plugin overrides ANTHROPIC_BASE_URL +
 # ANTHROPIC_AUTH_TOKEN to Fireworks).
 
-# settings.json — merge the user's real settings minus the TF-gateway env vars
+# settings.json — merge the user's real settings minus ambient endpoint env vars
 # (ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, ANTHROPIC_MODEL, and the
 # ANTHROPIC_DEFAULT_*_MODEL vars). Keep skipDangerousModePermissionPrompt. The
 # plugin pre-seeds .claude.json (onboarding, trust + API-key approval) on first run.

@@ -11,6 +11,13 @@ CLAUDE_HOME="$HOME/.claude"
 FIREWORKS_DIR="$HERMES_HOME/claude-code-fireworks"
 IS_MAC=false
 [ "$(uname -s)" = "Darwin" ] && IS_MAC=true
+if [ -z "${CLAUDE_MANAGED_DIR:-}" ]; then
+  if [ "$IS_MAC" = true ]; then
+    CLAUDE_MANAGED_DIR="/Library/Application Support/ClaudeCode"
+  else
+    CLAUDE_MANAGED_DIR="/etc/claude-code"
+  fi
+fi
 # shellcheck source=devbox/platform.sh
 . "$REPO_DIR/devbox/platform.sh"
 # shellcheck source=scripts/claude-fireworks-config.sh
@@ -58,7 +65,7 @@ link_claude_skills() {
     log "Claude Code brainlift source missing: $public_skills/brainlift"
   fi
   # Shared skills that Claude Code also loads (single source under skills/shared; Hermes links them below).
-  for rel in creative/launch-video research/research; do
+  for rel in research/research; do
     name="$(basename "$rel")"
     src="$REPO_DIR/skills/shared/$rel"
     if [ -f "$src/SKILL.md" ]; then
@@ -78,25 +85,66 @@ if [ "${CLAUDE_SKILLS_ONLY:-false}" = true ]; then
   exit 0
 fi
 
-# Shared local skills: link category-preserving repo copies on every host.
+# Shared local skills: link only the generic catalog on every host.
 # Skills-only mode avoids unrelated Claude Code skill changes during reconciliation.
+LEGACY_MANAGED_SKILLS=(
+  trilogy-operations
+  ti-hiring-operations
+  ticoons
+  ticoons-revenue
+  devops/devfactory-operations
+  devops/aws-devfactory-operations
+)
+for rel in "${LEGACY_MANAGED_SKILLS[@]}"; do
+  if [ -e "$HERMES_HOME/skills/$rel" ] || [ -L "$HERMES_HOME/skills/$rel" ]; then
+    rm -rf -- "$HERMES_HOME/skills/$rel"
+    log "removed legacy managed skill: $rel"
+  fi
+done
+GENERIC_SHARED_SKILLS=(
+  _root/local-state-monitoring
+  _root/plain-language-validator
+  _root/security-audit
+  autonomous-ai-agents/agent-orchestration-patterns
+  autonomous-ai-agents/computer-use
+  autonomous-ai-agents/hermes-agent
+  autonomous-ai-agents/hermes-administration
+  autonomous-ai-agents/merge-reconciler
+  communication/executive-summary-writing
+  creative/mockup-review-iteration
+  devops/kanban-run-forensics
+  devops/terminal-emulator-keybindings
+  github/github-auth
+  github/github-code-review
+  github/github-issue-to-pr
+  github/github-issues
+  github/github-pr-workflow
+  github/github-repo-management
+  productivity/document-to-action-items
+  productivity/meeting-action-items
+  productivity/ocr-and-documents
+  productivity/pdf
+  productivity/session-librarian
+  research/research
+  research/sherlock
+  software-development/dependency-advisory-remediation
+  software-development/design
+  software-development/hermes-agent-skill-authoring
+  software-development/plan
+  software-development/pr-verification-audits
+  software-development/python-testing-pitfalls
+  software-development/requesting-code-review
+  software-development/spike
+  web/web-design-guidelines
+)
 if [ -d "$REPO_DIR/skills/shared" ]; then
   mkdir -p "$HERMES_HOME/cache"
-  while IFS= read -r skill_md; do
-    src="$(dirname "$skill_md")"
-    parent="$(dirname "$src")"
-    nested=false
-    while [ "$parent" != "$REPO_DIR/skills/shared" ]; do
-      if [ -f "$parent/SKILL.md" ]; then
-        nested=true
-        break
-      fi
-      parent="$(dirname "$parent")"
-    done
-    if [ "$nested" = true ]; then
+  for rel in "${GENERIC_SHARED_SKILLS[@]}"; do
+    src="$REPO_DIR/skills/shared/$rel"
+    if [ ! -f "$src/SKILL.md" ]; then
+      log "WARNING: generic skill source missing: $src"
       continue
     fi
-    rel="${src#"$REPO_DIR/skills/shared/"}"
     case "$rel" in _root/*) rel="${rel#_root/}" ;; esac
     dest="$HERMES_HOME/skills/$rel"
     mkdir -p "$(dirname "$dest")"
@@ -109,7 +157,7 @@ if [ -d "$REPO_DIR/skills/shared" ]; then
       rm "$dest"
     fi
     ln -s "$src" "$dest"
-  done < <(find "$REPO_DIR/skills/shared" -name SKILL.md -type f)
+  done
   if [ ! -f "$HERMES_HOME/skills/software-development/design/SKILL.md" ]; then
     log "WARNING: $HERMES_HOME/skills/software-development/design does not resolve; /design-review falls back to the repo path"
   fi
@@ -132,6 +180,218 @@ mkdir -p "$HERMES_HOME/plugins" \
          "$CLAUDE_HOME/plugins" \
          "$CLAUDE_HOME/skills" \
          "$FIREWORKS_DIR"
+
+LEGACY_MANAGED_FILES=(
+  scripts/trilogy-aws-key.py
+  scripts/aws-creds-refresh.sh
+  scripts/aws-creds-refresh-linux.sh
+  scripts/aws-keep-hot.sh
+  scripts/aws-keep-hot-linux.sh
+  scripts/aws-token-refresh-hook.sh
+  scripts/excitel-location-watcher.sh
+  scripts/ti-concern-watcher-loop.sh
+  scripts/ti-concern-watcher.py
+  agent-hooks/aws-token-refresh.sh
+)
+for rel in "${LEGACY_MANAGED_FILES[@]}"; do
+  if [ -e "$HERMES_HOME/$rel" ] || [ -L "$HERMES_HOME/$rel" ]; then
+    rm -f -- "$HERMES_HOME/$rel"
+    log "removed legacy managed file: $rel"
+  fi
+done
+if [ -e "$HOME/.local/bin/ti-hiring-admin.sh" ] || [ -L "$HOME/.local/bin/ti-hiring-admin.sh" ]; then
+  rm -f -- "$HOME/.local/bin/ti-hiring-admin.sh"
+  log "removed legacy managed bin: ti-hiring-admin.sh"
+fi
+
+remove_legacy_managed_hook() {
+  local elevate=()
+  if [ ! -w "$CLAUDE_MANAGED_DIR" ] && [ "$(id -u)" -ne 0 ]; then
+    local probe_rc=0
+    python3 - "$CLAUDE_MANAGED_DIR" <<'PY' || probe_rc=$?
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+hook = root / "hooks" / "block-truefoundry.sh"
+settings_path = root / "managed-settings.json"
+owned_commands = {str(hook), f'"{hook}"'}
+
+
+def contains_owned(value):
+    if isinstance(value, dict):
+        if "command" in value:
+            command = value["command"]
+            if not isinstance(command, str):
+                raise ValueError("managed hook command must be a string")
+            if command.strip() in owned_commands:
+                return True
+        return any(contains_owned(item) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_owned(item) for item in value)
+    return False
+
+
+def path_exists(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+try:
+    artifacts = path_exists(hook)
+    settings = {}
+    if path_exists(settings_path):
+        settings = json.loads(settings_path.read_text())
+        if not isinstance(settings, dict):
+            raise ValueError("managed settings must be a JSON object")
+        artifacts = contains_owned(settings.get("hooks", {})) or artifacts
+except (OSError, ValueError, TypeError) as exc:
+    print(f"managed hook inspection failed: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+raise SystemExit(10 if artifacts else 0)
+PY
+    case "$probe_rc" in
+      0) return 0 ;;
+      10) ;;
+      *)
+        log "ERROR: could not inspect legacy managed hook state in $CLAUDE_MANAGED_DIR"
+        return 1
+        ;;
+    esac
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      elevate=(sudo -n)
+    else
+      log "ERROR: $CLAUDE_MANAGED_DIR is not writable; legacy managed hook not removed"
+      return 1
+    fi
+  fi
+  "${elevate[@]}" python3 - "$CLAUDE_MANAGED_DIR" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+hook = root / "hooks" / "block-truefoundry.sh"
+settings_path = root / "managed-settings.json"
+owned_commands = {str(hook), f'"{hook}"'}
+settings = None
+changed = False
+
+
+def is_owned(value):
+    if not isinstance(value, dict) or "command" not in value:
+        return False
+    command = value["command"]
+    if not isinstance(command, str):
+        raise ValueError("managed hook command must be a string")
+    return command.strip() in owned_commands
+
+
+def contains_owned(value):
+    if is_owned(value):
+        return True
+    if isinstance(value, dict):
+        return any(contains_owned(item) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_owned(item) for item in value)
+    return False
+
+
+def path_exists(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+settings_exists = path_exists(settings_path)
+hook_exists = path_exists(hook)
+if settings_exists:
+    settings = json.loads(settings_path.read_text())
+    hooks = settings.get("hooks", {})
+    if isinstance(hooks, dict):
+        for event, entries in list(hooks.items()):
+            if not isinstance(entries, list):
+                continue
+            kept = []
+            event_changed = False
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                    kept.append(entry)
+                    continue
+                kept_commands = [command for command in entry["hooks"] if not is_owned(command)]
+                if len(kept_commands) == len(entry["hooks"]):
+                    kept.append(entry)
+                    continue
+                changed = True
+                event_changed = True
+                if kept_commands:
+                    entry = dict(entry)
+                    entry["hooks"] = kept_commands
+                    kept.append(entry)
+            if not event_changed:
+                continue
+            if kept:
+                hooks[event] = kept
+            else:
+                del hooks[event]
+        if not hooks:
+            settings.pop("hooks", None)
+    if contains_owned(settings.get("hooks", {})):
+        raise SystemExit("legacy managed hook entry has an unsupported shape")
+tmp = None
+rollback = None
+settings_replaced = False
+try:
+    if changed:
+        mode = settings_path.stat().st_mode & 0o777
+        fd, tmp = tempfile.mkstemp(dir=root, prefix=".managed-settings.", text=True)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(settings, stream, indent=2)
+            stream.write("\n")
+        os.chmod(tmp, mode)
+        fd, rollback = tempfile.mkstemp(dir=root, prefix=".managed-settings.rollback.")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(settings_path.read_bytes())
+        os.chmod(rollback, mode)
+        os.replace(tmp, settings_path)
+        settings_replaced = True
+    if hook_exists:
+        hook.unlink()
+        changed = True
+except BaseException:
+    if settings_replaced:
+        try:
+            os.replace(rollback, settings_path)
+        except BaseException as restore_error:
+            recovery = rollback
+            rollback = None
+            print(
+                f"ERROR: could not restore {settings_path}; "
+                f"original settings recovery copy preserved at {recovery}: {restore_error}",
+                file=sys.stderr,
+            )
+        else:
+            rollback = None
+    raise
+finally:
+    for path in (tmp, rollback):
+        if path is not None and os.path.exists(path):
+            os.unlink(path)
+if path_exists(hook) or contains_owned(settings.get("hooks", {}) if settings else {}):
+    raise SystemExit("legacy managed hook cleanup is incomplete")
+if changed:
+    print("[setup-hermes] removed legacy managed provider hook")
+PY
+}
+remove_legacy_managed_hook
 
 # 2. Sidelined CLI tools: ruff, oxlint, smem
 if ! command -v ruff >/dev/null 2>&1; then
@@ -174,10 +434,6 @@ for s in tier1-suborchestration tier2-orchestration; do
   ln -sfn "$REPO_DIR/skills/$s" "$HERMES_HOME/skills/autonomous-ai-agents/$s"
   ln -sfn "$REPO_DIR/skills/$s" "$HERMES_HOME/skills/$s"
 done
-if [ -d "$REPO_DIR/skills/devops/aws-devfactory-operations" ]; then
-  rm -rf "$HERMES_HOME/skills/devops/aws-devfactory-operations"
-  cp -R "$REPO_DIR/skills/devops/aws-devfactory-operations" "$HERMES_HOME/skills/devops/aws-devfactory-operations"
-fi
 mkdir -p "$HERMES_HOME/skills/software-development"
 PRT_LINK="$HERMES_HOME/skills/software-development/pr-review-toolkit"
 if [ -e "$PRT_LINK" ] && [ ! -L "$PRT_LINK" ]; then
@@ -192,7 +448,6 @@ link_skill() {
   fi
   ln -sfn "$src" "$dest"
 }
-link_skill "$REPO_DIR/skills/brainlift-writer" "$HERMES_HOME/skills/brainlift-writer"
 PUBLIC_SKILLS="${PUBLIC_SKILLS:-$HOME/repos/public_skills}"
 if [ ! -d "$PUBLIC_SKILLS/.git" ]; then
   git clone -q https://github.com/<stakeholder>/public_skills.git "$PUBLIC_SKILLS" || log "public_skills clone failed; brainlift review/render unavailable"
@@ -218,6 +473,111 @@ _removed_provider_patch() {
   fi
 }
 
+_base_oauth_patch() {
+  local change
+  change="$(git -C "$REPO_DIR" log -1 -S'_CLAUDE_TEAMS_PROVIDERS' --format=%H -- patches/anthropic-oauth-identity.patch)"
+  [ -n "$change" ] || return 1
+  git -C "$REPO_DIR" show "$change^:patches/anthropic-oauth-identity.patch"
+}
+
+_generic_auxiliary_oauth_applied() {
+  local file="$HERMES_AGENT_DIR/agent/auxiliary_client.py"
+  grep -qF 'provider: Optional[str] = None' "$file" \
+    && grep -qF 'is_oauth=anthropic_route_is_oauth(base_url, api_key, provider=provider)' "$file" \
+    && grep -qF 'provider=provider_id' "$file" \
+    && grep -qF 'provider=req.provider' "$file" \
+    && grep -qF 'anthropic_route_is_oauth(custom_base, custom_key, provider=provider)' "$file"
+}
+
+_migrate_base_oauth_patch() {
+  local patch file
+  mkdir -p "$HERMES_HOME/cache"
+  patch="$(mktemp "$HERMES_HOME/cache/base-oauth-patch.XXXXXX")"
+  if ! _base_oauth_patch > "$patch" 2>/dev/null; then
+    rm -f "$patch"
+    return 0
+  fi
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if [ "$file" = agent/auxiliary_client.py ] && _generic_auxiliary_oauth_applied; then
+      :
+    elif git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$patch" >/dev/null 2>&1; then
+      if ! git -C "$HERMES_AGENT_DIR" apply --reverse --include="$file" "$patch"; then
+        rm -f "$patch"
+        log "ERROR: could not reverse base OAuth patch in $file"
+        return 1
+      fi
+      log "reversed base OAuth patch: $file"
+    elif git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$REPO_DIR/patches/anthropic-oauth-identity.patch" >/dev/null 2>&1; then
+      :
+    elif git -C "$HERMES_AGENT_DIR" apply --check --include="$file" "$patch" >/dev/null 2>&1; then
+      :
+    elif git -C "$HERMES_AGENT_DIR" apply --check --include="$file" "$REPO_DIR/patches/anthropic-oauth-identity.patch" >/dev/null 2>&1; then
+      :
+    else
+      rm -f "$patch"
+      log "ERROR: base OAuth patch conflicts with $file; resolve it before applying generic patches"
+      return 1
+    fi
+  done < <(git -C "$HERMES_AGENT_DIR" apply --numstat "$patch" 2>/dev/null | awk -F'\t' '{print $3}')
+  rm -f "$patch"
+}
+
+_legacy_tool_id_rewrite_active() {
+  grep -qF 'tool_id.split("__thought__", 1)[0]' \
+    "$HERMES_AGENT_DIR/agent/anthropic_message_convert.py" 2>/dev/null
+}
+
+_require_no_legacy_tool_id_rewrite() {
+  local status=0
+  _legacy_tool_id_rewrite_active || status=$?
+  case "$status" in
+    0)
+      log "ERROR: legacy tool-ID rewrite is active but its removal patch is unavailable in this checkout"
+      return 1
+      ;;
+    1) return 0 ;;
+    *)
+      log "ERROR: could not inspect $HERMES_AGENT_DIR/agent/anthropic_message_convert.py for the legacy tool-ID rewrite"
+      return 1
+      ;;
+  esac
+}
+
+_reverse_removed_tool_id_patch() {
+  local deletion_commit patch file
+  deletion_commit="$(git -C "$REPO_DIR" log --diff-filter=D -1 --format=%H -- patches/truefoundry-tool-id.patch)"
+  if [ -z "$deletion_commit" ]; then
+    _require_no_legacy_tool_id_rewrite || return 1
+    return 0
+  fi
+  mkdir -p "$HERMES_HOME/cache"
+  patch="$(mktemp "$HERMES_HOME/cache/removed-tool-id-patch.XXXXXX")"
+  if ! git -C "$REPO_DIR" show "$deletion_commit^:patches/truefoundry-tool-id.patch" > "$patch" 2>/dev/null; then
+    rm -f "$patch"
+    _require_no_legacy_tool_id_rewrite || return 1
+    return 0
+  fi
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$patch" >/dev/null 2>&1; then
+      if ! git -C "$HERMES_AGENT_DIR" apply --reverse --include="$file" "$patch"; then
+        rm -f "$patch"
+        log "ERROR: could not reverse removed tool-ID patch in $file"
+        return 1
+      fi
+      log "reversed removed tool-ID patch: $file"
+    elif git -C "$HERMES_AGENT_DIR" apply --check --include="$file" "$patch" >/dev/null 2>&1; then
+      :
+    else
+      rm -f "$patch"
+      log "ERROR: removed tool-ID patch conflicts with $file; resolve it before applying generic patches"
+      return 1
+    fi
+  done < <(git -C "$HERMES_AGENT_DIR" apply --numstat "$patch" 2>/dev/null | awk -F'\t' '{print $3}')
+  rm -f "$patch"
+}
+
 _reverse_removed_provider_patch() {
   local patch file
   [ -f "$PROVIDER_PATCH_MIGRATION" ] && return 0
@@ -237,8 +597,6 @@ _reverse_removed_provider_patch() {
       fi
       log "reversed superseded provider patch: $file"
     elif git -C "$HERMES_AGENT_DIR" apply --check --include="$file" "$patch" >/dev/null 2>&1; then
-      :
-    elif [ "$file" = agent/anthropic_message_convert.py ] && git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$REPO_DIR/patches/truefoundry-tool-id.patch" >/dev/null 2>&1; then
       :
     elif git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$REPO_DIR/patches/anthropic-oauth-identity.patch" >/dev/null 2>&1; then
       :
@@ -262,12 +620,16 @@ apply_hermes_patches() {
     return 0
   fi
   _reverse_removed_provider_patch || return 1
+  _reverse_removed_tool_id_patch || return 1
+  _migrate_base_oauth_patch || return 1
   for patch in "$REPO_DIR"/patches/*.patch; do
     [ -f "$patch" ] || continue
     name="$(basename "$patch")"
     while IFS= read -r file; do
       [ -n "$file" ] || continue
-      if git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$patch" >/dev/null 2>&1; then
+      if [ "$name" = anthropic-oauth-identity.patch ] && [ "$file" = agent/auxiliary_client.py ] && _generic_auxiliary_oauth_applied; then
+        skipped=$((skipped + 1))
+      elif git -C "$HERMES_AGENT_DIR" apply --reverse --check --include="$file" "$patch" >/dev/null 2>&1; then
         skipped=$((skipped + 1))
       elif git -C "$HERMES_AGENT_DIR" apply --check --include="$file" "$patch" >/dev/null 2>&1; then
         if git -C "$HERMES_AGENT_DIR" apply --include="$file" "$patch"; then
@@ -276,12 +638,12 @@ apply_hermes_patches() {
         else
           log "WARNING: $name failed to apply to $file; continuing"
           failed=$((failed + 1))
-          case "$name" in anthropic-oauth-identity.patch|truefoundry-tool-id.patch) required_failed=$((required_failed + 1)) ;; esac
+          case "$name" in anthropic-oauth-identity.patch) required_failed=$((required_failed + 1)) ;; esac
         fi
       else
         log "WARNING: !!! $name does NOT apply to $file (upstream drift or conflicting local edit) — resolve by hand; patch skipped for this file"
         failed=$((failed + 1))
-        case "$name" in anthropic-oauth-identity.patch|truefoundry-tool-id.patch) required_failed=$((required_failed + 1)) ;; esac
+        case "$name" in anthropic-oauth-identity.patch) required_failed=$((required_failed + 1)) ;; esac
       fi
     done < <(git -C "$HERMES_AGENT_DIR" apply --numstat "$patch" 2>/dev/null | awk -F'\t' '{print $3}')
   done
@@ -339,7 +701,6 @@ COMMON_SCRIPTS=(
   setup-claude-k3.sh
   t3-stop-gate.py
   test-error-journal.py
-  trilogy-aws-key.py
   watch_ci_main.py
   watch_ci_main.json
   watch_tier_events.py
@@ -351,21 +712,13 @@ for f in "${COMMON_SCRIPTS[@]}"; do
 done
 cp "$REPO_DIR/config/state-manifest.yaml" "$HERMES_HOME/scripts/state-manifest.yaml"
 
-if [ "$IS_MAC" = true ]; then
-  cp "$REPO_DIR/scripts/aws-creds-refresh.sh" "$HERMES_HOME/scripts/aws-creds-refresh.sh"
-  cp "$REPO_DIR/scripts/aws-keep-hot.sh" "$HERMES_HOME/scripts/aws-keep-hot.sh"
-else
-  cp "$REPO_DIR/scripts/aws-creds-refresh-linux.sh" "$HERMES_HOME/scripts/aws-creds-refresh-linux.sh"
-  cp "$REPO_DIR/scripts/aws-keep-hot-linux.sh" "$HERMES_HOME/scripts/aws-keep-hot-linux.sh"
-fi
 chmod +x "$HERMES_HOME/scripts/"*.sh "$HERMES_HOME/scripts/t3-stop-gate.py" 2>/dev/null || true
 
 log "syncing agent-hooks -> $HERMES_HOME/agent-hooks/"
 cp "$REPO_DIR/scripts/subagent-ledger-hook.py" "$HERMES_HOME/agent-hooks/subagent-ledger.py"
-cp "$REPO_DIR/scripts/aws-token-refresh-hook.sh" "$HERMES_HOME/agent-hooks/aws-token-refresh.sh"
 cp "$REPO_DIR/scripts/red-gate-hook.py" "$HERMES_HOME/agent-hooks/red-gate.py"
 cp "$REPO_DIR/scripts/capture-evidence.sh" "$HERMES_HOME/agent-hooks/capture-evidence.sh"
-chmod +x "$HERMES_HOME/agent-hooks/subagent-ledger.py" "$HERMES_HOME/agent-hooks/aws-token-refresh.sh" "$HERMES_HOME/agent-hooks/red-gate.py" "$HERMES_HOME/agent-hooks/capture-evidence.sh"
+chmod +x "$HERMES_HOME/agent-hooks/subagent-ledger.py" "$HERMES_HOME/agent-hooks/red-gate.py" "$HERMES_HOME/agent-hooks/capture-evidence.sh"
 
 # 5. synapse-mem Hermes provider activation, only from an up-to-date main checkout
 SMEM_REPO="${SMEM_REPO:-$HOME/repos/synapse-mem}"
@@ -449,19 +802,6 @@ json.dump(settings, open(k3_settings_path, "w"), indent=2)
 PY
 fi
 
-# 6b. Machine-wide Claude Code managed hook: blocks Claude Code on the TrueFoundry LLM gateway
-# (pay-per-token anthropic-primary billing). Needs root; without passwordless sudo, print the
-# one-line command for the owner and continue.
-if sudo -n true 2>/dev/null; then
-  if sudo -n sh "$REPO_DIR/config/claude-code/install-managed-hook.sh"; then
-    log "installed Claude Code managed hook (blocks TrueFoundry endpoint)"
-  else
-    log "WARNING: Claude Code managed hook install failed; run: sudo sh $REPO_DIR/config/claude-code/install-managed-hook.sh"
-  fi
-else
-  log "NOTE: Claude Code managed hook not installed (no passwordless sudo). Run once: sudo sh $REPO_DIR/config/claude-code/install-managed-hook.sh"
-fi
-
 # 7. Global gitignore (.serena/, .ui-flow/, .graphify/, graphify-out/, .claude/settings.local.json)
 GIT_IGNORE="$(git config --global core.excludesfile || true)"
 if [ -z "$GIT_IGNORE" ]; then
@@ -476,13 +816,109 @@ for pat in "**/.claude/settings.local.json" ".serena/" ".ui-flow/" ".graphify/" 
   grep -qxF "$pat" "$GIT_IGNORE" 2>/dev/null || echo "$pat" >> "$GIT_IGNORE"
 done
 
-# 8. Config templates — copy only if absent (never clobber live config/secrets)
+# 8. Config templates — create missing config and migrate exact legacy entries.
 FRESH_CONFIG=false
 if [ ! -f "$HERMES_HOME/config.yaml" ]; then
   cp "$REPO_DIR/config/config.yaml.template" "$HERMES_HOME/config.yaml"
   FRESH_CONFIG=true
   log "copied config.yaml.template -> $HERMES_HOME/config.yaml"
 fi
+CONFIG_PY=python3
+if [ -x "$HERMES_AGENT_DIR/venv/bin/python" ]; then
+  CONFIG_PY="$HERMES_AGENT_DIR/venv/bin/python"
+fi
+"$CONFIG_PY" - "$HERMES_HOME/config.yaml" "$REPO_DIR/config/config.yaml.template" <<'PY'
+import os
+from pathlib import Path
+import sys
+import tempfile
+import yaml
+
+config_path = Path(sys.argv[1])
+template_path = Path(sys.argv[2])
+config = yaml.safe_load(config_path.read_text()) or {}
+if not isinstance(config, dict):
+    raise SystemExit("config.yaml must contain a mapping")
+legacy = {"truefoundry", "truefoundry-gpt6"}
+changed = False
+
+providers = config.get("providers")
+if isinstance(providers, dict):
+    for name in legacy:
+        if name in providers:
+            del providers[name]
+            changed = True
+
+mcp_servers = config.get("mcp_servers")
+if isinstance(mcp_servers, dict) and "ticoons" in mcp_servers:
+    del mcp_servers["ticoons"]
+    changed = True
+
+model = config.get("model")
+if isinstance(model, dict):
+    aliases = model.get("aliases")
+    if isinstance(aliases, dict):
+        for name, value in list(aliases.items()):
+            if isinstance(value, str) and value.split("/", 1)[0] in legacy:
+                del aliases[name]
+                changed = True
+    if model.get("provider") in legacy:
+        defaults = yaml.safe_load(template_path.read_text())["model"]
+        for key in ("provider", "default", "base_url"):
+            model[key] = defaults[key]
+        changed = True
+
+def without_legacy_routes(value):
+    if not isinstance(value, list):
+        return value, False
+    kept = [entry for entry in value if not isinstance(entry, dict) or entry.get("provider") not in legacy]
+    return kept, len(kept) != len(value)
+
+if "fallback_providers" in config:
+    config["fallback_providers"], route_changed = without_legacy_routes(config["fallback_providers"])
+    changed = changed or route_changed
+auxiliary = config.get("auxiliary")
+if isinstance(auxiliary, dict):
+    for task in auxiliary.values():
+        if isinstance(task, dict) and "fallback_chain" in task:
+            task["fallback_chain"], route_changed = without_legacy_routes(task["fallback_chain"])
+            changed = changed or route_changed
+
+overrides = config.get("model_overrides")
+if isinstance(overrides, dict):
+    for name in legacy:
+        if name in overrides:
+            del overrides[name]
+            changed = True
+
+hooks = config.get("hooks")
+if isinstance(hooks, dict) and isinstance(hooks.get("post_tool_call"), list):
+    entries = hooks["post_tool_call"]
+    kept = []
+    for entry in entries:
+        command = entry.get("command", "").strip() if isinstance(entry, dict) else ""
+        if command == "~/.hermes/agent-hooks/aws-token-refresh.sh" or command.endswith("/.hermes/agent-hooks/aws-token-refresh.sh"):
+            changed = True
+        else:
+            kept.append(entry)
+    if len(kept) != len(entries):
+        if kept:
+            hooks["post_tool_call"] = kept
+        else:
+            del hooks["post_tool_call"]
+
+if changed:
+    fd, tmp = tempfile.mkstemp(dir=config_path.parent, prefix=".config.", text=True)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            yaml.safe_dump(config, stream, sort_keys=False, allow_unicode=True)
+        os.chmod(tmp, config_path.stat().st_mode & 0o777)
+        os.replace(tmp, config_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    print("[setup-hermes] migrated legacy provider config entries")
+PY
 if [ ! -f "$HERMES_HOME/.env" ]; then
   cp "$REPO_DIR/config/env.template" "$HERMES_HOME/.env"
   chmod 600 "$HERMES_HOME/.env"
@@ -500,6 +936,10 @@ if [ "$host_rc" -eq 3 ]; then
   log "finished WITH ERRORS: the gateway requested with HERMES_INSTALL_GATEWAY=true is not installed (see the ERROR block above)."
   exit 3
 fi
+if [ "$host_rc" -eq 4 ]; then
+  log "ERROR: legacy host cleanup failed; rerun setup to retry"
+  exit 4
+fi
 [ "$host_rc" -eq 0 ] || log "WARNING: host profile step failed; continuing"
 
 # 10. Watchdog scheduler (every 30 min). Runs after the host profile, which is what installs a wsl gateway.
@@ -513,7 +953,7 @@ elif [ "$IS_MAC" = true ]; then
     log "watchdog launchd agent already installed"
   elif [ -f "$REPO_DIR/config/ai.hermes.watchdog.plist" ]; then
     mkdir -p "$HOME/Library/LaunchAgents" "$HERMES_HOME/logs"
-    sed "s|/Users/ayush|$HOME|g" "$REPO_DIR/config/ai.hermes.watchdog.plist" > "$WD_PLIST"
+    sed "s|__HOME__|$HOME|g" "$REPO_DIR/config/ai.hermes.watchdog.plist" > "$WD_PLIST"
     log "installed watchdog launchd agent"
     launchctl bootstrap "gui/$(id -u)" "$WD_PLIST" 2>/dev/null || log "note: load the watchdog with: launchctl bootstrap gui/$(id -u) $WD_PLIST"
   fi

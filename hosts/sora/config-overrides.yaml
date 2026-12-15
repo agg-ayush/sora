@@ -19,7 +19,7 @@ platforms:
     home_channel:
       platform: telegram
       chat_id: ${TELEGRAM_HOME_CHANNEL}
-      name: Ayush Aggarwal
+      name: Home
       user_id: ${TELEGRAM_HOME_CHANNEL}
 plugins:
   disabled:

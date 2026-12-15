@@ -21,7 +21,7 @@ REASONS = {
 }
 ALLOWED_HOSTS = {
     "api.github.com", "github.com", "raw.githubusercontent.com",
-    "<llm-gateway>.truefoundry.cloud", "api.fireworks.ai", "api.anthropic.com",
+    "api.fireworks.ai", "api.anthropic.com",
     "localhost", "127.0.0.1",
 }
 ROOT_TARGETS = {"/", "/*", "~", "~/", "$HOME", "${HOME}", "$HOME/"}

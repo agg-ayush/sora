@@ -27,8 +27,8 @@ Caveat on the standard result: it ran on Opus while the plain and Sherlock runs 
 | Parallel Responses low | 3/4 | 2/10 | 19 | 0 | 36 | 0.44 | 2 |
 | Parallel Responses medium | 2/4 | 1/10 | 28 | 0 | 71 | 0.81 | 0 |
 | Parallel Responses high | 1/4 | 1/10 | 26 | 0 | 81 | 0.875 | 0 |
-| Perplexity sonar-deep-research (TrueFoundry) | 2/4 | 2/10 | 31 | 0 | 147 | 0.81 | 0 |
-| OpenAI gpt-5-search-api (TrueFoundry) | 0/4 | 0/10 | 4 | 0 | 21 | 0.44 | 2 |
+| Perplexity sonar-deep-research (hosted) | 2/4 | 2/10 | 31 | 0 | 147 | 0.81 | 0 |
+| OpenAI gpt-5-search-api (hosted) | 0/4 | 0/10 | 4 | 0 | 21 | 0.44 | 2 |
 | GPT Researcher deep | 1/4 | 3/10 | 18 | 0 | 1004 | 0.44 | 0 |
 | Union of all 13 runs | 4/4 | 5/10 | 294 | 0 | n/a | n/a | n/a |
 
@@ -44,7 +44,7 @@ Metadata checks: runs that used `gh api` matched GitHub on every row checked. Pa
 
 ## Scored poorly: do not default to
 
-- Parallel Responses `low` and TrueFoundry `gpt-5-search-api`: misread the brief (design review as UI design), near-zero recall, wrong claims.
+- Parallel Responses `low` and hosted `gpt-5-search-api`: misread the brief (design review as UI design), near-zero recall, wrong claims.
 - GPT Researcher: slow (3887 s with failed reruns), needed patches, truncated reports.
 - Perplexity `sonar-deep-research`: low recall, and the vendor lists the model as retired even though the gateway still served it. Do not build on it.
 - OpenAI and Gemini deep-research models were not run (no key or no model on the gateway). Exa, Tavily, Linkup and similar were surveyed only.

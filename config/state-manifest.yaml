@@ -188,6 +188,15 @@ restore_skip:
   - {root: hermes, match: "scripts/auth-canary-relay.py"}
   - {root: hermes, match: "scripts/auth-canary.py"}
   - {root: hermes, match: "scripts/auto_complete_merged.py"}
+  - {root: hermes, match: "scripts/trilogy-aws-key.py"}
+  - {root: hermes, match: "scripts/aws-creds-refresh.sh"}
+  - {root: hermes, match: "scripts/aws-creds-refresh-linux.sh"}
+  - {root: hermes, match: "scripts/aws-keep-hot.sh"}
+  - {root: hermes, match: "scripts/aws-keep-hot-linux.sh"}
+  - {root: hermes, match: "scripts/aws-token-refresh-hook.sh"}
+  - {root: hermes, match: "scripts/excitel-location-watcher.sh"}
+  - {root: hermes, match: "scripts/ti-concern-watcher-loop.sh"}
+  - {root: hermes, match: "scripts/ti-concern-watcher.py"}
   - {root: hermes, match: "scripts/deny-guard.sh"}
   - {root: hermes, match: "scripts/error-journal.py"}
   - {root: hermes, match: "scripts/hermes-hygiene.py"}
@@ -195,17 +204,11 @@ restore_skip:
   - {root: hermes, match: "scripts/pr-wait.py"}
   - {root: hermes, match: "scripts/t3-stop-gate.py"}
   - {root: hermes, match: "scripts/test-error-journal.py"}
-  - {root: hermes, match: "scripts/trilogy-aws-key.py"}
   - {root: hermes, match: "scripts/watch_ci_main.py"}
   - {root: hermes, match: "scripts/watch_ci_main.json"}
   - {root: hermes, match: "scripts/watch_tier_events.py"}
   - {root: hermes, match: "scripts/watchdog.py"}
   - {root: hermes, match: "scripts/hermes-state.py"}
-  - {root: hermes, match: "scripts/aws-creds-refresh.sh"}
-  - {root: hermes, match: "scripts/aws-keep-hot.sh"}
-  - {root: hermes, match: "scripts/aws-creds-refresh-linux.sh"}
-  - {root: hermes, match: "scripts/aws-keep-hot-linux.sh"}
-  - {root: hermes, match: "scripts/aws-token-refresh-hook.sh"}
   - {root: hermes, match: "scripts/capture-evidence.sh"}
   - {root: hermes, match: "scripts/process_metrics.py"}
   - {root: hermes, match: "scripts/red-gate-hook.py"}
@@ -213,10 +216,7 @@ restore_skip:
   - {root: hermes, match: "scripts/claude-fireworks-config.sh"}
   - {root: hermes, match: "scripts/subagent-ledger-hook.py"}
   - {root: hermes, match: "scripts/watchdog.json.example"}
-  - {root: hermes, match: "scripts/excitel-location-watcher.sh"}
   - {root: hermes, match: "scripts/host-liveness-sweep.sh"}
-  - {root: hermes, match: "scripts/ti-concern-watcher-loop.sh"}
-  - {root: hermes, match: "scripts/ti-concern-watcher.py"}
   - {root: hermes, match: "scripts/accepted-base.txt"}
   - {root: hermes, match: "scripts/allowed-emails.txt"}
   - {root: hermes, match: "scripts/baseline.txt"}
@@ -224,6 +224,11 @@ restore_skip:
   - {root: hermes, match: "scripts/publish.py"}
   - {root: hermes, match: "scripts/rewrites.txt"}
   - {root: hermes, match: "agent-hooks/**"}
+  - {root: hermes, match: "skills/trilogy-operations/**"}
+  - {root: hermes, match: "skills/ti-hiring-operations/**"}
+  - {root: hermes, match: "skills/ticoons/**"}
+  - {root: hermes, match: "skills/ticoons-revenue/**"}
+  - {root: hermes, match: "skills/devops/devfactory-operations/**"}
   - {root: hermes, match: "skills/devops/aws-devfactory-operations/**"}
   - {root: hermes, match: "plugins/claude-orchestrate"}
   - {root: hermes, match: "plugins/claude-orchestrate/**"}
@@ -252,8 +257,6 @@ restore_skip:
 fingerprint_platform:
   cron_jobs:
     sora-host-liveness: sora
-    sora-aws-keep-hot: sora
-    ti-hiring-afk-supervisor: sora
   hermes_plugins.enabled:
     platforms/telegram: gateway
   hermes_plugins.disabled:

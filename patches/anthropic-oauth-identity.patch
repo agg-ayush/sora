@@ -6,21 +6,20 @@ index 1b75a3a07a..0db9630e2b 100644
      return not text or base_url_hostname(text) == "api.anthropic.com"
  
  
-+_CLAUDE_TEAMS_PROVIDERS = frozenset({"truefoundry", "claude-teams", "truefoundry-claude-teams"})
++_OAUTH_PROVIDERS = frozenset({"anthropic"})
 +
 +
  def anthropic_route_is_oauth(base_url: Any, credential: Any, *, provider: Optional[str] = None) -> bool:
      """Claude Code OAuth identity for one Anthropic Messages route (#114967).
  
-@@ -86,14 +89,21 @@ def anthropic_route_is_oauth(base_url: Any, credential: Any, *, provider: Option
+@@ -86,14 +89,20 @@ def anthropic_route_is_oauth(base_url: Any, credential: Any, *, provider: Option
      materialized once for the shape test (``CommandTokenSource`` caches, so this never double-mints)
      and a mint failure classifies as non-OAuth — the wire client surfaces the real error.
      """
 -    if not (is_native_anthropic_host(base_url) or (provider or "").strip().lower() == "anthropic"):
-+    host = base_url_hostname(str(base_url or ""))
 +    provider_name = (provider or "").strip().lower()
-+    trusted_route = host == "promptlens.trilogy.com" or provider_name in _CLAUDE_TEAMS_PROVIDERS
-+    if not (trusted_route or is_native_anthropic_host(base_url) or provider_name == "anthropic"):
++    native_provider = provider_name in _OAUTH_PROVIDERS
++    if not (native_provider or is_native_anthropic_host(base_url)):
          return False
      if callable(credential) and not isinstance(credential, str):
          try:
@@ -32,7 +31,7 @@ index 1b75a3a07a..0db9630e2b 100644
 +        return False
 +    if credential.startswith("sk-ant-") and not _is_oauth_token(credential):
 +        return False
-+    return trusted_route or _is_oauth_token(credential)
++    return _is_oauth_token(credential)
  
  
  class CredentialPersistError(RuntimeError):
@@ -47,7 +46,7 @@ index d8a7152f3e..79131c347e 100644
 -    return bool(normalized) and "anthropic.com" not in normalized
 +    if not normalized:
 +        return False
-+    return base_url_hostname(base_url or "") not in {"api.anthropic.com", "promptlens.trilogy.com"}
++    return base_url_hostname(base_url or "") != "api.anthropic.com"
  
  
  def _is_kimi_coding_endpoint(base_url: str | None) -> bool:
@@ -55,15 +54,14 @@ diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
 index 5476e16359..0678c9f4a8 100644
 --- a/agent/auxiliary_client.py
 +++ b/agent/auxiliary_client.py
-@@ -1866,9 +1866,8 @@ def _endpoint_speaks_anthropic_messages(base_url: str) -> bool:
+@@ -1828,9 +1828,9 @@ def _endpoint_speaks_anthropic_messages(base_url: str) -> bool:
      return hostname == "api.anthropic.com" or bool(hostname == "api.kimi.com" and "/coding" in normalized)
  
  
--def _maybe_wrap_anthropic(
--    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None
--) -> Any:
-+def _maybe_wrap_anthropic(client_obj: Any, model: str, api_key: str, base_url: str,
-+                          api_mode: Optional[str] = None, *, provider: Optional[str] = None) -> Any:
+ def _maybe_wrap_anthropic(
+-    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None
++    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None, *, provider: Optional[str] = None
+ ) -> Any:
      """Rewrap a plain OpenAI client in ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic Messages.
  
      Single transport-correction chokepoint at the end of every ``resolve_provider_client`` branch; returns
@@ -90,8 +88,8 @@ index 5476e16359..0678c9f4a8 100644
      # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
      # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
      api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
--    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)
-+    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, provider=req.provider)
+-    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)
++    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route, provider=req.provider)
  
  
  def _profile_declared_messages_wire(provider: str) -> Optional[str]:
@@ -113,14 +111,14 @@ index f53cb2f303..7d4cd45c94 100644
      # provider=anthropic behind a proxy keeps today's behaviour (identity travels with the provider).
      assert anthropic_route_is_oauth("https://proxy.example.com", OAUTH, provider="anthropic") is True
 -    # Third-party hosts and Console keys never qualify; a callable that cannot mint is non-OAuth.
-+    # Trilogy's Claude Teams gateways intentionally carry Claude Code OAuth identity even when
-+    # their gateway credentials are opaque or minted outside Anthropic's native token format.
-+    assert anthropic_route_is_oauth("https://promptlens.trilogy.com/v1", "opaque") is True
-+    for provider in ("truefoundry", "claude-teams", "truefoundry-claude-teams"):
-+        assert anthropic_route_is_oauth(
-+            "https://gateway.example.com/anthropic", "opaque", provider=provider
-+        ) is True
-+    # Unrelated third-party hosts and Console keys never qualify; a callable that cannot mint is non-OAuth.
++    # Third-party hosts and opaque credentials never qualify.
++    assert anthropic_route_is_oauth("https://gateway.example.com/anthropic", "opaque", provider="custom") is False
++    assert anthropic_route_is_oauth("https://api.anthropic.com", "opaque") is False
++    assert anthropic_route_is_oauth("https://proxy.example.com", OAUTH, provider="custom") is False
++    # Console keys never qualify, including through callables.
++    assert anthropic_route_is_oauth("https://api.anthropic.com", lambda: CONSOLE) is False
++    assert anthropic_route_is_oauth("https://proxy.example.com", CONSOLE, provider="custom") is False
++    assert anthropic_route_is_oauth("", lambda: CONSOLE) is False
      assert anthropic_route_is_oauth("https://api.minimax.io/anthropic", key_cmd) is False
      assert anthropic_route_is_oauth("https://api.anthropic.com", CONSOLE) is False
      # Neither do user-scoped sk-ant-usr* API keys: they pay per token, not via a Claude
@@ -130,23 +128,23 @@ index f53cb2f303..7d4cd45c94 100644
      assert isinstance(third_party_aux, AnthropicAuxiliaryClient) and third_party_aux.chat.completions._is_oauth is False
 +
 +
-+def test_promptlens_gateway_keeps_claude_code_identity_and_native_thinking():
-+    """Claude Teams gateways need Claude Code identity and native signed-thinking replay."""
++def test_third_party_gateway_does_not_get_claude_code_identity():
++    """Only native Anthropic routes carry Claude Code OAuth identity."""
 +    from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
 +
-+    promptlens = "https://promptlens.trilogy.com/v1"
-+    assert anthropic_route_is_oauth(promptlens, "dummykey") is True
-+    assert _is_third_party_anthropic_endpoint(promptlens) is False
++    gateway = "https://gateway.example.com/v1"
++    assert anthropic_route_is_oauth(gateway, "dummykey") is False
++    assert _is_third_party_anthropic_endpoint(gateway) is True
 +    assert _is_third_party_anthropic_endpoint("https://api.minimax.io/anthropic") is True
 +
 +
 +@pytest.mark.parametrize("base_url", [
-+    "https://promptlens.trilogy.com.evil.example/v1",
-+    "https://evil.example/promptlens.trilogy.com/v1",
-+    "https://evil.example/v1?next=https://promptlens.trilogy.com",
-+    "https://promptlens.trilogy.com@evil.example/v1",
++    "https://api.anthropic.com.evil.example/v1",
++    "https://evil.example/api.anthropic.com/v1",
++    "https://evil.example/v1?next=https://api.anthropic.com",
++    "https://api.anthropic.com@evil.example/v1",
 +])
-+def test_promptlens_lookalikes_stay_third_party(base_url):
++def test_native_host_lookalikes_stay_third_party(base_url):
 +    from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
 +
 +    assert anthropic_route_is_oauth(base_url, "opaque") is False
@@ -169,25 +167,25 @@ index f53cb2f303..7d4cd45c94 100644
 +
 +
 +@pytest.mark.parametrize("provider", [
-+    "not-truefoundry",
-+    "truefoundry.evil",
-+    "not-claude-teams",
-+    "claude-teams.evil",
-+    "truefoundry-claude-teams.evil",
++    "not-anthropic",
++    "anthropic.evil",
++    "custom",
++    "fireworks",
++    "proxy",
 +])
-+def test_trusted_provider_name_substrings_do_not_grant_oauth_identity(provider):
++def test_third_party_provider_names_do_not_grant_oauth_identity(provider):
 +    assert anthropic_route_is_oauth(
 +        "https://gateway.example.com/anthropic", "opaque", provider=provider
 +    ) is False
 +
 +
 +@pytest.mark.parametrize("base_url,provider", [
-+    ("https://promptlens.trilogy.com/v1", None),
-+    ("https://gateway.example.com/anthropic", "truefoundry"),
-+    ("https://gateway.example.com/anthropic", "claude-teams"),
-+    ("https://gateway.example.com/anthropic", "truefoundry-claude-teams"),
++    ("https://api.anthropic.com/v1", None),
++    ("https://gateway.example.com/anthropic", "custom"),
++    ("https://proxy.example.com/anthropic", "anthropic"),
++    ("https://proxy.example.com/anthropic", "custom"),
 +])
-+def test_trusted_routes_reject_console_api_keys(base_url, provider):
++def test_all_routes_reject_console_api_keys_for_oauth_identity(base_url, provider):
 +    assert anthropic_route_is_oauth(base_url, CONSOLE, provider=provider) is False
 +    assert anthropic_route_is_oauth(base_url, lambda: CONSOLE, provider=provider) is False
 +
@@ -195,8 +193,8 @@ index f53cb2f303..7d4cd45c94 100644
 +@pytest.mark.parametrize("base_url,credential,provider,expected", [
 +    ("https://api.anthropic.com", OAUTH, None, True),
 +    ("https://api.minimax.io/anthropic", OAUTH, None, False),
-+    ("https://gateway.example.com/anthropic", "opaque", "claude-teams", True),
-+    ("https://gateway.example.com/anthropic", "opaque", "claude-teams.evil", False),
++    ("https://proxy.example.com/anthropic", OAUTH, "anthropic", True),
++    ("https://proxy.example.com/anthropic", OAUTH, "custom", False),
 +])
 +def test_auxiliary_anthropic_wrapper_uses_route_identity(base_url, credential, provider, expected):
 +    """Side calls follow the same route-identity decision as the main chat client."""

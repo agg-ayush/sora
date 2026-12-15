@@ -3,15 +3,13 @@
 ## The failure
 
 A workstream description said "invite/scheduling" without naming a repo. The
-T1 dispatcher defaulted to its own home board's repo (`ti-hiring`) and spawned
+T1 dispatcher defaulted to its own home board's repo (`home-repo`) and spawned
 a T2 there. A T2 built the feature, opened a PR, tests passed, review approved
 — all correct work, on the wrong repo. The user caught it only after the PR
-was already up: "wait 66 shouldnt be on cn-hr-automation... no no i dont need
-it to be in ti-hiring, we can change the code on cn-hr-automation" — because
-`cn-hr-automation` was the actual pre-existing system this workstream was
-meant to extend (the old invite automation, discovered earlier in the same
-session). Fix required closing the wrong-repo PR, cloning the correct repo,
-and redispatching a fresh T2 — a full throwaway build cycle.
+was already up: the change belonged in `target-repo`, the actual pre-existing
+system this workstream was meant to extend. Fix required closing the
+wrong-repo PR, cloning the correct repo, and redispatching a fresh T2 — a full
+throwaway build cycle.
 
 ## Root cause
 
