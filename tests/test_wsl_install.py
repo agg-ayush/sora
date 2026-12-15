@@ -946,6 +946,11 @@ class BootstrapTest(_SandboxCase):
             re.I,
         )
         self.assertIsNone(example_forbidden.search(tier_reference))
+        mappings = re.findall(r"`/srv/repos/([^`]+)`\s*→\s*`([^`]+)`", tier_reference)
+        self.assertEqual(len(mappings), 2)
+        for repo, board_slug in mappings:
+            with self.subTest(repo=repo):
+                self.assertNotEqual(Path(repo).name, board_slug)
 
     def test_existing_config_upgrade_removes_only_legacy_provider_entries(self):
         import yaml
@@ -1151,6 +1156,69 @@ class BootstrapTest(_SandboxCase):
         self.assertNotIn("block-truefoundry.sh", settings.read_text())
 
     @_chmod_denial_test
+    def test_managed_hook_cleanup_inaccessible_ancestor_fails_then_retries(self):
+        sb = self.make()
+        managed = sb.tmp / "restricted" / "managed-claude"
+        sb.env["CLAUDE_MANAGED_DIR"] = str(managed)
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        ancestor = managed.parent
+        ancestor.chmod(0)
+        self.addCleanup(ancestor.chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+
+        ancestor.chmod(0o755)
+        self.assertTrue(legacy_hook.exists())
+        self.assertIn("block-truefoundry.sh", settings.read_text())
+
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    @_chmod_denial_test
+    def test_managed_hook_cleanup_writable_root_inaccessible_hooks_fails_then_retries(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        original_settings = settings.read_bytes()
+        hooks = managed / "hooks"
+        hooks.chmod(0o666)
+        self.addCleanup(hooks.chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+
+        hooks.chmod(0o755)
+        self.assertTrue(legacy_hook.exists())
+        self.assertEqual(settings.read_bytes(), original_settings)
+
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    @_chmod_denial_test
+    def test_managed_hook_cleanup_unlink_failure_restores_settings_then_retries(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        original_settings = settings.read_bytes()
+        hooks = managed / "hooks"
+        hooks.chmod(0o555)
+        self.addCleanup(hooks.chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+        self.assertTrue(legacy_hook.exists())
+        self.assertEqual(settings.read_bytes(), original_settings)
+
+        hooks.chmod(0o755)
+        retried = self.run_setup(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+
+    @_chmod_denial_test
     def test_managed_hook_cleanup_without_sudo_fails_then_retries(self):
         sb = self.make()
         managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
@@ -1213,6 +1281,9 @@ class BootstrapTest(_SandboxCase):
             "test_managed_hook_cleanup_noop_without_sudo_succeeds",
             "test_managed_hook_cleanup_malformed_command_without_sudo_fails_closed",
             "test_managed_hook_cleanup_inaccessible_state_fails_then_retries",
+            "test_managed_hook_cleanup_inaccessible_ancestor_fails_then_retries",
+            "test_managed_hook_cleanup_writable_root_inaccessible_hooks_fails_then_retries",
+            "test_managed_hook_cleanup_unlink_failure_restores_settings_then_retries",
             "test_managed_hook_cleanup_without_sudo_fails_then_retries",
             "test_denied_managed_settings_write_fails_then_retries",
         )

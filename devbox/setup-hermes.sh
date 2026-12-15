@@ -205,7 +205,6 @@ if [ -e "$HOME/.local/bin/ti-hiring-admin.sh" ] || [ -L "$HOME/.local/bin/ti-hir
 fi
 
 remove_legacy_managed_hook() {
-  [ -d "$CLAUDE_MANAGED_DIR" ] || return 0
   local elevate=()
   if [ ! -w "$CLAUDE_MANAGED_DIR" ] && [ "$(id -u)" -ne 0 ]; then
     local probe_rc=0
@@ -312,7 +311,9 @@ def path_exists(path):
     return True
 
 
-if path_exists(settings_path):
+settings_exists = path_exists(settings_path)
+hook_exists = path_exists(hook)
+if settings_exists:
     settings = json.loads(settings_path.read_text())
     hooks = settings.get("hooks", {})
     if isinstance(hooks, dict):
@@ -345,20 +346,35 @@ if path_exists(settings_path):
             settings.pop("hooks", None)
     if contains_owned(settings.get("hooks", {})):
         raise SystemExit("legacy managed hook entry has an unsupported shape")
-if changed:
-    fd, tmp = tempfile.mkstemp(dir=root, prefix=".managed-settings.", text=True)
-    try:
+tmp = None
+rollback = None
+settings_replaced = False
+try:
+    if changed:
+        mode = settings_path.stat().st_mode & 0o777
+        fd, tmp = tempfile.mkstemp(dir=root, prefix=".managed-settings.", text=True)
         with os.fdopen(fd, "w") as stream:
             json.dump(settings, stream, indent=2)
             stream.write("\n")
-        os.chmod(tmp, settings_path.stat().st_mode & 0o777)
+        os.chmod(tmp, mode)
+        fd, rollback = tempfile.mkstemp(dir=root, prefix=".managed-settings.rollback.")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(settings_path.read_bytes())
+        os.chmod(rollback, mode)
         os.replace(tmp, settings_path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-if path_exists(hook):
-    hook.unlink()
-    changed = True
+        settings_replaced = True
+    if hook_exists:
+        hook.unlink()
+        changed = True
+except BaseException:
+    if settings_replaced:
+        os.replace(rollback, settings_path)
+        rollback = None
+    raise
+finally:
+    for path in (tmp, rollback):
+        if path is not None and os.path.exists(path):
+            os.unlink(path)
 if path_exists(hook) or contains_owned(settings.get("hooks", {}) if settings else {}):
     raise SystemExit("legacy managed hook cleanup is incomplete")
 if changed:
