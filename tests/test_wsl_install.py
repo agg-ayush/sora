@@ -598,6 +598,32 @@ class MacHostProfileStepTest(_SandboxCase):
         self.assertFalse(plist.exists())
         self.assertIn("removed legacy LaunchAgent com.devbox.tunnel", retried.stdout)
 
+    def test_failed_bootout_with_indeterminate_print_error_preserves_plist_and_fails(self):
+        sb = self.sandbox(kernel="Darwin")
+        agents = sb.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        plist = agents / "com.devbox.tunnel.plist"
+        plist.write_text("<plist/>\n")
+        indeterminate = sb.tmp / "indeterminate-print"
+        indeterminate.touch()
+        sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\n'
+                              f'case "$1" in\n'
+                              f'  bootout) exit 1 ;;\n'
+                              f'  print) if [ -f {indeterminate} ]; then echo "launchctl: operation not permitted" >&2; '
+                              f'else echo "Could not find service \\"$2\\" in domain for uid" >&2; fi; exit 1 ;;\n'
+                              f'esac\nexit 0\n')
+
+        failed = self.run_mac(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertTrue(plist.exists())
+        self.assertNotIn("removed legacy LaunchAgent com.devbox.tunnel", failed.stdout)
+
+        indeterminate.unlink()
+        retried = self.run_mac(sb)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertFalse(plist.exists())
+        self.assertIn("removed legacy LaunchAgent com.devbox.tunnel", retried.stdout)
+
     def test_legacy_launch_agent_unlink_failure_retries_after_successful_bootout(self):
         sb = self.sandbox(kernel="Darwin")
         agents = sb.home / "Library" / "LaunchAgents"
@@ -610,7 +636,7 @@ class MacHostProfileStepTest(_SandboxCase):
         sb.stub("launchctl", f'echo "launchctl $*" >> {sb.calls}\n'
                               f'case "$1" in\n'
                               f'  bootout) [ ! -f {unloaded} ] || exit 1; touch {unloaded}; exit 0 ;;\n'
-                              f'  print) [ ! -f {unloaded} ] || exit 1; exit 0 ;;\n'
+                              f'  print) [ ! -f {unloaded} ] || {{ echo "Could not find service \\"$2\\" in domain for uid" >&2; exit 1; }}; exit 0 ;;\n'
                               f'esac\nexit 0\n')
         real_rm = shutil.which("rm", path=_SYSTEM_BIN_PATH)
         sb.stub("rm", f'if [ -f {deny_unlink} ] && [ "$1" = "-f" ] && [ "$2" = "--" ] && [ "$3" = "{plist}" ]; then\n'
@@ -1058,6 +1084,26 @@ class BootstrapTest(_SandboxCase):
         self.assertEqual((hooks / "custom.sh").read_text(), "custom hook\n")
 
     @_chmod_denial_test
+    def test_managed_hook_cleanup_malformed_command_without_sudo_fails_closed(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb, json.dumps({
+            "hooks": {"UserPromptSubmit": [
+                {"hooks": [{"type": "command", "command": None}]},
+                {"hooks": [{"type": "command", "command": str(Path(sb.env["CLAUDE_MANAGED_DIR"]) / "hooks" / "block-truefoundry.sh")}]},
+            ]},
+        }))
+        legacy_hook.unlink()
+        managed.chmod(0o555)
+        (managed / "hooks").chmod(0o555)
+        self.addCleanup(managed.chmod, 0o755)
+        self.addCleanup((managed / "hooks").chmod, 0o755)
+
+        failed = self.run_setup(sb)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertIn("block-truefoundry.sh", settings.read_text())
+
+    @_chmod_denial_test
     def test_managed_hook_cleanup_without_sudo_fails_then_retries(self):
         sb = self.make()
         managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
@@ -1117,6 +1163,7 @@ class BootstrapTest(_SandboxCase):
 
     def test_chmod_denial_regressions_are_root_aware(self):
         for name in (
+            "test_managed_hook_cleanup_noop_without_sudo_succeeds",
             "test_managed_hook_cleanup_without_sudo_fails_then_retries",
             "test_denied_managed_settings_write_fails_then_retries",
         ):

@@ -41,9 +41,13 @@ if [ "$HOST_PROFILE" = mac ] && command -v launchctl >/dev/null 2>&1; then
   for legacy_agent in com.devbox.tunnel com.ayush.excitel-location-watcher; do
     if [ -e "$AGENT_DIR/$legacy_agent.plist" ] || [ -L "$AGENT_DIR/$legacy_agent.plist" ]; then
       if ! launchctl bootout "gui/$(id -u)/$legacy_agent" 2>/dev/null; then
-        if launchctl print "gui/$(id -u)/$legacy_agent" >/dev/null 2>&1; then
+        if print_output="$(launchctl print "gui/$(id -u)/$legacy_agent" 2>&1)"; then
           log "WARNING: could not unload $legacy_agent; keeping its plist for retry"
           continue
+        fi
+        if [[ "$print_output" != *"Could not find service"* ]]; then
+          log "ERROR: could not inspect $legacy_agent after bootout failed; keeping its plist for retry"
+          exit 4
         fi
       fi
       rm -f -- "$AGENT_DIR/$legacy_agent.plist" \

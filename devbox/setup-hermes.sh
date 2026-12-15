@@ -205,7 +205,8 @@ remove_legacy_managed_hook() {
   [ -d "$CLAUDE_MANAGED_DIR" ] || return 0
   local elevate=()
   if [ ! -w "$CLAUDE_MANAGED_DIR" ] && [ "$(id -u)" -ne 0 ]; then
-    if ! python3 - "$CLAUDE_MANAGED_DIR" <<'PY'
+    local probe_rc=0
+    python3 - "$CLAUDE_MANAGED_DIR" <<'PY' || probe_rc=$?
 import json
 from pathlib import Path
 import sys
@@ -218,27 +219,39 @@ owned_commands = {str(hook), f'"{hook}"'}
 
 def contains_owned(value):
     if isinstance(value, dict):
-        if value.get("command", "").strip() in owned_commands:
-            return True
+        if "command" in value:
+            command = value["command"]
+            if not isinstance(command, str):
+                raise ValueError("managed hook command must be a string")
+            if command.strip() in owned_commands:
+                return True
         return any(contains_owned(item) for item in value.values())
     if isinstance(value, list):
         return any(contains_owned(item) for item in value)
     return False
 
 
-settings = {}
-if settings_path.exists():
-    try:
+try:
+    artifacts = hook.exists() or hook.is_symlink()
+    settings = {}
+    if settings_path.exists():
         settings = json.loads(settings_path.read_text())
-    except (OSError, ValueError):
-        raise SystemExit(0)
-    if not isinstance(settings, dict):
-        raise SystemExit(0)
-raise SystemExit(0 if hook.exists() or hook.is_symlink() or contains_owned(settings.get("hooks", {})) else 1)
+        if not isinstance(settings, dict):
+            raise ValueError("managed settings must be a JSON object")
+        artifacts = contains_owned(settings.get("hooks", {})) or artifacts
+except (OSError, ValueError, TypeError) as exc:
+    print(f"managed hook inspection failed: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+raise SystemExit(10 if artifacts else 0)
 PY
-    then
-      return 0
-    fi
+    case "$probe_rc" in
+      0) return 0 ;;
+      10) ;;
+      *)
+        log "ERROR: could not inspect legacy managed hook state in $CLAUDE_MANAGED_DIR"
+        return 1
+        ;;
+    esac
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       elevate=(sudo -n)
     else
@@ -262,7 +275,12 @@ changed = False
 
 
 def is_owned(value):
-    return isinstance(value, dict) and value.get("command", "").strip() in owned_commands
+    if not isinstance(value, dict) or "command" not in value:
+        return False
+    command = value["command"]
+    if not isinstance(command, str):
+        raise ValueError("managed hook command must be a string")
+    return command.strip() in owned_commands
 
 
 def contains_owned(value):

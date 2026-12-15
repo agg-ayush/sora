@@ -205,12 +205,23 @@ class ProviderPatchMigrationTest(unittest.TestCase):
         repo = root / "deletion-without-parent"
         repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-        subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--depth=1", str(ROOT), deleting], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", f"file://{ROOT}"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "fetch", "-q", "--upload-pack=git -c uploadpack.allowFilter=true upload-pack",
+             "--depth=2", "--filter=blob:none", "origin", deleting],
+            check=True,
+        )
         subprocess.run(["git", "-C", str(repo), "checkout", "-q", "FETCH_HEAD"], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
+        detected = subprocess.run(
+            ["git", "-C", str(repo), "log", "--diff-filter=D", "-1", "--format=%H", "--", rel],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(detected, deleting, "git log must detect the deletion above the shallow boundary")
         parent = subprocess.run(
             ["git", "-C", str(repo), "show", f"{deleting}^:{rel}"], capture_output=True, text=True,
         )
-        self.assertNotEqual(parent.returncode, 0, "the deletion parent must be unavailable")
+        self.assertNotEqual(parent.returncode, 0, "the deleted patch blob must be unavailable")
         return repo
 
     def test_oauth_patch_is_generic_direct_anthropic_only(self):
@@ -364,26 +375,38 @@ class ProviderPatchMigrationTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(marked, (home / "migration.done").exists())
 
-    @unittest.skipIf(os.geteuid() == 0, "unreadable-file coverage requires an unprivileged user")
     def test_deletion_without_parent_rejects_legacy_tool_id_rewrite_with_either_marker_state(self):
         legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
         self.assertIsNotNone(legacy)
         for marked in (False, True):
-            for readable in (True, False):
-                with self.subTest(marked=marked, readable=readable), tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    agent, home = self._checkout(root)
-                    self._apply(root, agent, legacy)
-                    convert = agent / "agent/anthropic_message_convert.py"
-                    if not readable:
-                        convert.chmod(0)
-                    repo = self._deletion_without_parent_repo(root)
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                convert = agent / "agent/anthropic_message_convert.py"
+                repo = self._deletion_without_parent_repo(root)
 
-                    result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(marked, (home / "migration.done").exists())
-                    if readable:
-                        self.assertIn('tool_id.split("__thought__", 1)[0]', convert.read_text())
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marked, (home / "migration.done").exists())
+                self.assertIn('tool_id.split("__thought__", 1)[0]', convert.read_text())
+
+    @unittest.skipIf(os.geteuid() == 0, "unreadable-file coverage requires an unprivileged user")
+    def test_deletion_without_parent_rejects_unreadable_tool_id_file_with_either_marker_state(self):
+        legacy = _deleted_patch("patches/truefoundry-tool-id.patch")
+        self.assertIsNotNone(legacy)
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent, home = self._checkout(root)
+                self._apply(root, agent, legacy)
+                convert = agent / "agent/anthropic_message_convert.py"
+                convert.chmod(0)
+                repo = self._deletion_without_parent_repo(root)
+
+                result = self._run_apply(root, agent, home, marked=marked, repo_dir=repo)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marked, (home / "migration.done").exists())
 
     def test_shallow_history_allows_generic_tool_id_behavior(self):
         with tempfile.TemporaryDirectory() as tmp:
