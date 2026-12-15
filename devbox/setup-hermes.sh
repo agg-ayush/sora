@@ -368,8 +368,18 @@ try:
         changed = True
 except BaseException:
     if settings_replaced:
-        os.replace(rollback, settings_path)
-        rollback = None
+        try:
+            os.replace(rollback, settings_path)
+        except BaseException as restore_error:
+            recovery = rollback
+            rollback = None
+            print(
+                f"ERROR: could not restore {settings_path}; "
+                f"original settings recovery copy preserved at {recovery}: {restore_error}",
+                file=sys.stderr,
+            )
+        else:
+            rollback = None
     raise
 finally:
     for path in (tmp, rollback):

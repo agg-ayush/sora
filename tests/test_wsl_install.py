@@ -1218,6 +1218,54 @@ class BootstrapTest(_SandboxCase):
         self.assertFalse(legacy_hook.exists())
         self.assertNotIn("block-truefoundry.sh", settings.read_text())
 
+    def test_managed_hook_cleanup_restore_failure_preserves_rollback_then_retries(self):
+        sb = self.make()
+        managed, legacy_hook, settings = self.seed_managed_cleanup(sb)
+        original_settings = settings.read_bytes()
+        shim = sb.tmp / "fault-injection"
+        shim.mkdir()
+        (shim / "sitecustomize.py").write_text(textwrap.dedent("""\
+            import os
+            from pathlib import Path
+
+            real_replace = os.replace
+            real_unlink = Path.unlink
+
+            def injected_replace(src, dst):
+                if os.environ.get("HERMES_STUB_SETTINGS_RESTORE_FAIL") and ".managed-settings.rollback." in os.fspath(src):
+                    raise PermissionError("injected settings restore failure")
+                return real_replace(src, dst)
+
+            def injected_unlink(path, *args, **kwargs):
+                if os.environ.get("HERMES_STUB_HOOK_UNLINK_FAIL") and path.name == "block-truefoundry.sh":
+                    raise PermissionError("injected hook unlink failure")
+                return real_unlink(path, *args, **kwargs)
+
+            os.replace = injected_replace
+            Path.unlink = injected_unlink
+            """))
+        pythonpath = os.pathsep.join(filter(None, (str(shim), sb.env.get("PYTHONPATH"))))
+
+        failed = self.run_setup(sb, {
+            "PYTHONPATH": pythonpath,
+            "HERMES_STUB_HOOK_UNLINK_FAIL": "1",
+            "HERMES_STUB_SETTINGS_RESTORE_FAIL": "1",
+        })
+        self.assertNotEqual(failed.returncode, 0, failed.stdout[-3000:] + failed.stderr[-3000:])
+        self.assertTrue(legacy_hook.exists())
+        rollbacks = list(managed.glob(".managed-settings.rollback.*"))
+        self.assertEqual(len(rollbacks), 1, failed.stdout + failed.stderr)
+        rollback = rollbacks[0]
+        self.assertEqual(rollback.read_bytes(), original_settings)
+        self.assertIn("original settings recovery copy", failed.stdout + failed.stderr)
+        self.assertIn(str(rollback), failed.stdout + failed.stderr)
+
+        retried = self.run_setup(sb, {"PYTHONPATH": pythonpath})
+        self.assertEqual(retried.returncode, 0, retried.stdout[-3000:] + retried.stderr[-3000:])
+        self.assertFalse(legacy_hook.exists())
+        self.assertNotIn("block-truefoundry.sh", settings.read_text())
+        self.assertEqual(rollback.read_bytes(), original_settings)
+
     @_chmod_denial_test
     def test_managed_hook_cleanup_without_sudo_fails_then_retries(self):
         sb = self.make()
