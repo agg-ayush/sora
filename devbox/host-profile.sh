@@ -97,15 +97,19 @@ fi
 
 # 2. watchdog.json (host-specific alert channel / expected jobs)
 if [ -f "$PROFILE_DIR/watchdog.json" ]; then
-  if [ -e "$HERMES_HOME/scripts/watchdog.json" ]; then
-    log "watchdog.json already present"
-    if [ "$HOST_PROFILE" = wsl ]; then
-      "$PY" "$HELPER" watchdog-check "$HERMES_HOME/scripts/watchdog.json" || true
-    fi
-  elif "$PY" "$HELPER" watchdog "$PROFILE_DIR/watchdog.json" "$HERMES_HOME/scripts/watchdog.json" "$REPO_DIR"; then
-    log "installed watchdog.json"
+  watchdog_present=false
+  [ -e "$HERMES_HOME/scripts/watchdog.json" ] && watchdog_present=true
+  if ! "$PY" "$HELPER" watchdog "$PROFILE_DIR/watchdog.json" "$HERMES_HOME/scripts/watchdog.json" "$REPO_DIR"; then
+    log "ERROR: watchdog.json could not be installed or upgraded; rerun host setup to retry"
+    exit 4
+  fi
+  if [ "$watchdog_present" = true ]; then
+    log "watchdog.json expectations reconciled"
   else
-    log "WARNING: watchdog.json not installed"
+    log "installed watchdog.json"
+  fi
+  if [ "$HOST_PROFILE" = wsl ]; then
+    "$PY" "$HELPER" watchdog-check "$HERMES_HOME/scripts/watchdog.json" || true
   fi
 fi
 
@@ -124,14 +128,14 @@ if [ -f "$PROFILE_DIR/plugins.txt" ] && command -v hermes >/dev/null 2>&1; then
   done < "$PROFILE_DIR/plugins.txt"
 fi
 
-# 4. Cron jobs: created only when no job with that name exists (recorded enabled/paused state kept).
+# 4. Cron jobs: create missing jobs and validate the managed merged-completion schedule.
 if command -v hermes >/dev/null 2>&1; then
   "$PY" "$HELPER" remove-cron sora-aws-keep-hot mac-aws-keep-hot ti-hiring-afk-supervisor \
     || { log "ERROR: legacy cron removal failed; rerun host setup to retry"; exit 4; }
 fi
 if [ -f "$PROFILE_DIR/cron-jobs.json" ] && command -v hermes >/dev/null 2>&1; then
   "$PY" "$HELPER" cron "$PROFILE_DIR/cron-jobs.json" ${MAC_FLAG[@]+"${MAC_FLAG[@]}"} \
-    || log "WARNING: cron job step errored; continuing"
+    || { log "ERROR: cron job installation failed; rerun host setup to retry"; exit 4; }
 fi
 
 # 5. Service units. Install only a missing unit file, then start ONLY what was just installed.

@@ -7,7 +7,15 @@
       "schedule": "*/30 * * * *",
       "script": "orphan-reaper.py",
       "no_agent": true,
-      "prompt": "Silent watchdog: reap idle/orphaned tier tmux sessions and release stuck Paperclip checkouts. Output only when it acts.",
+      "prompt": "Silent watchdog: heal exact safe prompts and reap only proven-empty inactive tier tmux sessions. Output only when it acts.",
+      "deliver": "local",
+      "enabled": true
+    },
+    {
+      "name": "auto-complete-merged",
+      "schedule": "every 5m",
+      "script": "auto_complete_merged.py",
+      "no_agent": true,
       "deliver": "local",
       "enabled": true
     },
