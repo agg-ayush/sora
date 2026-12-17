@@ -31,6 +31,10 @@ TASKS = Path.home() / ".hermes" / "tasks"
 PREFIXES = ("t2-", "t1-", "alp-", "lea-")
 # pane markers that mean "actively working" — never reap these
 ACTIVE_MARKERS = ("esc to interrupt",)
+EMPTY_IDLE_SECONDS = 30 * 60
+SHELLS = {"sh", "bash", "dash", "zsh", "fish", "ksh"}
+EMPTY_PICKER_RE = re.compile(r"[ \t]{0,2}\(untitled\)[ \t]+0 msgs[ \t]*")
+SHELL_PROMPT_RE = re.compile(r"(?:\S.*)?[$#%]")
 
 # --- Failure-mode patterns (borrowed from amux's self-healing watchdog) ---
 # Context compaction prompt (Claude Code asking to compact)
@@ -128,6 +132,62 @@ def is_active(p):
     return False
 
 
+def empty_picker_evidence(p):
+    lines = [line.rstrip(" \t\r") for line in p.splitlines() if line.strip()]
+    return (
+        len(lines) == 2
+        and EMPTY_PICKER_RE.fullmatch(lines[0]) is not None
+        and SHELL_PROMPT_RE.fullmatch(lines[1]) is not None
+    )
+
+
+def inactive(name):
+    r = sh("tmux", "display-message", "-p", "-t", name, "#{session_activity}")
+    if r.returncode != 0:
+        return False
+    try:
+        activity = int(r.stdout.strip())
+    except ValueError:
+        return False
+    return 0 <= activity <= time.time() - EMPTY_IDLE_SECONDS
+
+
+def shell_only(name):
+    r = sh("tmux", "list-panes", "-s", "-t", name, "-F", "#{pane_pid}\t#{pane_current_command}")
+    if r.returncode != 0:
+        return False
+    lines = [line for line in r.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return False
+    fields = lines[0].split("\t")
+    if len(fields) != 2:
+        return False
+    try:
+        pid = int(fields[0])
+    except ValueError:
+        return False
+    if fields[1].rsplit("/", 1)[-1] not in SHELLS:
+        return False
+    processes = sh("ps", "-axo", "pid=,ppid=")
+    if processes.returncode != 0 or processes.stderr.strip():
+        return False
+    for line in processes.stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            return False
+        try:
+            _, ppid = (int(field) for field in fields)
+        except ValueError:
+            return False
+        if ppid == pid:
+            return False
+    return True
+
+
+def empty_session(name, p):
+    return empty_picker_evidence(p) and inactive(name) and shell_only(name)
+
+
 def main():
     actions = []
     for name in tmux_sessions():
@@ -145,7 +205,9 @@ def main():
         if is_active(p):
             continue
 
-        # 3. Genuinely idle / done — reap it
+        # 3. Reap only completely empty inactive sessions
+        if not empty_session(name, p):
+            continue
         sh("tmux", "kill-session", "-t", name)
         actions.append(f"reaped idle session {name}")
 
