@@ -42,6 +42,7 @@ class ReaperHarness(unittest.TestCase):
         self.panes_error = False
         self.ps_error = False
         self.ps_style = "linux"
+        self.process_rows = None
         self.transition = None
 
     def tearDown(self):
@@ -99,7 +100,7 @@ class ReaperHarness(unittest.TestCase):
             self.after_validation("ps")
             return subprocess.CompletedProcess(args, rc, out, "unreadable" if self.ps_error else "")
         if args == ("ps", "-axo", "pid=,ppid="):
-            rows = [(pid, 1) for pid, _ in self.panes]
+            rows = [(pid, 1) for pid, _ in self.panes] if self.process_rows is None else self.process_rows
             rows += [(child, parent) for parent, children in self.children.items() for child in children]
             rc = 2 if self.ps_error else 0
             out = "" if self.ps_error else "".join(f"{pid} {ppid}\n" for pid, ppid in rows)
@@ -331,6 +332,9 @@ class CompletedSessionTest(ReaperHarness):
         self.kanban_error = False
         self.kanban_reads = 0
         self.kanban_transition = None
+        self.kanban_home_reads = []
+        self.reaper_kanban_state = None
+        self.pre_kill_mutation = None
         self.write_metadata()
         self.write_kanban("done")
 
@@ -351,15 +355,29 @@ class CompletedSessionTest(ReaperHarness):
         }), encoding="utf-8")
 
     def fake_sh(self, *args, **kwargs):
+        if args[:3] == ("tmux", "kill-session", "-t") and self.pre_kill_mutation:
+            mutation = self.pre_kill_mutation
+            self.pre_kill_mutation = None
+            if mutation == "kanban":
+                self.write_kanban("active")
+            elif mutation == "activity":
+                self.activity = _NOW
+            else:
+                self.children[410] = [411]
         if args[:2] == ("hermes", "kanban"):
             self.calls.append(args)
             self.kanban_reads += 1
+            home = (kwargs.get("env") or os.environ).get("HERMES_HOME")
+            self.kanban_home_reads.append(home)
+            state_path = self.kanban_state
+            if self.reaper_kanban_state is not None and home != str(self.target_home):
+                state_path = self.reaper_kanban_state
             if self.kanban_transition and self.kanban_reads == 2:
                 self.write_kanban(self.kanban_transition)
             if self.kanban_error:
                 return subprocess.CompletedProcess(args, 1, "", "unreadable")
             try:
-                out = self.kanban_state.read_text(encoding="utf-8")
+                out = state_path.read_text(encoding="utf-8")
             except OSError as exc:
                 return subprocess.CompletedProcess(args, 1, "", str(exc))
             return subprocess.CompletedProcess(args, 0, out, "")
@@ -371,6 +389,7 @@ class CompletedSessionTest(ReaperHarness):
         self.kill_attempts.clear()
         self.calls.clear()
         self.kanban_reads = 0
+        self.kanban_home_reads.clear()
 
     def assert_preserved(self):
         self.assertEqual(self.killed, [])
@@ -385,6 +404,27 @@ class CompletedSessionTest(ReaperHarness):
         self.assertEqual(self.kill_attempts[-1][3], self.session_id)
         expected = ("hermes", "kanban", "--board", self.board, "show", self.task_id, "--json")
         self.assertEqual(self.kanban_calls(), [expected, expected])
+
+    def test_fix1_f1_kanban_reads_use_target_home_with_conflicting_states(self):
+        self.hermes_home = Path(self.tmp.name) / "reaper-home"
+        self.hermes_home.mkdir()
+        self.reaper_kanban_state = self.hermes_home / "kanban-state.json"
+        for target_status, reaper_status, should_reap, reads in (
+            ("active", "done", False, 1),
+            ("done", "active", True, 2),
+        ):
+            with self.subTest(target_status=target_status, reaper_status=reaper_status):
+                self.write_kanban(target_status)
+                self.reaper_kanban_state.write_text(json.dumps({
+                    "task": {"id": self.task_id, "status": reaper_status},
+                }), encoding="utf-8")
+                self.clear_run()
+                self.run_main()
+                if should_reap:
+                    self.assertEqual(self.killed, [self.name])
+                else:
+                    self.assert_preserved()
+                self.assertEqual(self.kanban_home_reads, [str(self.target_home)] * reads)
 
     def test_preserves_non_exact_session_identities_without_reading_kanban(self):
         for name in (
@@ -445,6 +485,32 @@ class CompletedSessionTest(ReaperHarness):
         self.run_main()
         self.assert_preserved()
 
+    def test_fix1_f4_preserves_duplicate_identity_and_status_keys(self):
+        for failure in ("metadata-task", "metadata-kanban", "kanban-status"):
+            with self.subTest(failure=failure):
+                if failure == "metadata-task":
+                    (self.tasks / self.name / "meta.json").write_text(
+                        '{"task_id":"t2-t_deadbeef","task_id":"t2-t_ab12cd34",'
+                        '"kanban_task_id":"t_ab12cd34","kanban_board":"scratch-board"}',
+                        encoding="utf-8",
+                    )
+                elif failure == "metadata-kanban":
+                    (self.tasks / self.name / "meta.json").write_text(
+                        '{"task_id":"t2-t_ab12cd34","kanban_task_id":"t_deadbeef",'
+                        '"kanban_task_id":"t_ab12cd34","kanban_board":"scratch-board"}',
+                        encoding="utf-8",
+                    )
+                else:
+                    self.kanban_state.write_text(
+                        '{"task":{"id":"t_ab12cd34","status":"running","status":"done"}}',
+                        encoding="utf-8",
+                    )
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                self.write_metadata()
+                self.write_kanban("done")
+
     def test_preserves_unreadable_or_malformed_state(self):
         for failure in ("metadata-json", "kanban-json", "kanban-command", "kanban-shape"):
             with self.subTest(failure=failure):
@@ -494,16 +560,47 @@ class CompletedSessionTest(ReaperHarness):
                 self.assert_preserved()
                 setattr(self, field, False)
 
+    def test_fix1_f3_preserves_blank_or_incomplete_process_listing(self):
+        for rows in ([], [(999, 1)]):
+            with self.subTest(rows=rows):
+                self.process_rows = rows
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+
     def test_done_task_with_empty_picker_evidence_keeps_empty_session_behavior(self):
         self.pane = "(untitled) 0 msgs\n$ "
         self.run_main()
         self.assert_preserved()
+
+    def test_fix1_f2_preserves_duplicate_historical_and_unbound_picker_rows(self):
+        for pane in (
+            "(untitled) 0 msgs\n(untitled) 0 msgs\n$ ",
+            "(untitled) 0 msgs\nDone\n$ ",
+            "other-session (untitled) 0 msgs\n$ ",
+        ):
+            with self.subTest(pane=pane):
+                self.pane = pane
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
 
     def test_kanban_state_mutation_before_kill_aborts(self):
         self.kanban_transition = "active"
         self.run_main()
         self.assert_preserved()
         self.assertEqual(len(self.kanban_calls()), 2)
+
+    def test_fix1_f5_post_validation_mutations_abort_kill(self):
+        for mutation in ("kanban", "activity", "child"):
+            with self.subTest(mutation=mutation):
+                self.write_kanban("done")
+                self.activity = _OLD
+                self.children = {}
+                self.clear_run()
+                self.pre_kill_mutation = mutation
+                self.run_main()
+                self.assert_preserved()
 
 
 class PromptApprovalTest(unittest.TestCase):

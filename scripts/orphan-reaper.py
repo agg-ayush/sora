@@ -4,6 +4,7 @@
 Designed for a `no_agent` cron: prints only when it acts.
 """
 import json
+import os
 import re
 import subprocess
 import time
@@ -25,14 +26,24 @@ RATE_LIMIT_PROMPT_RE = re.compile(
 )
 REDACTED_RE = re.compile(r"\A[ \t]{0,2}redacted_thinking cannot be modified\Z")
 EMPTY_PICKER_RE = re.compile(r"[ \t]{0,2}\(untitled\)[ \t]+0 msgs[ \t]*")
+PICKER_LIKE_RE = re.compile(r"\(untitled\)|\b\d+[ \t]+msgs\b")
 SHELL_PROMPT_RE = re.compile(r"(?:\S.*)?[$#%]")
 
 
-def sh(*args, timeout=15):
+def sh(*args, timeout=15, env=None):
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
     except Exception:
         return subprocess.CompletedProcess(args, 1, "", "timeout")
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
 
 
 def tmux_sessions():
@@ -217,17 +228,20 @@ def shell_only(name):
     processes = sh("ps", "-axo", "pid=,ppid=")
     if processes.returncode != 0 or processes.stderr.strip():
         return False
+    seen_pane = False
     for line in processes.stdout.splitlines():
         fields = line.split()
         if len(fields) != 2:
             return False
         try:
-            _, ppid = (int(field) for field in fields)
+            process_pid, ppid = (int(field) for field in fields)
         except ValueError:
             return False
+        if process_pid == pid:
+            seen_pane = True
         if ppid == pid:
             return False
-    return True
+    return seen_pane
 
 
 def empty_session(name, p, identity):
@@ -240,13 +254,16 @@ def empty_session(name, p, identity):
 
 def completed_session(name, p, identity):
     match = re.fullmatch(r"t2-(t_[0-9a-f]{8})", name)
-    if match is None or empty_picker_evidence(p):
+    if match is None or PICKER_LIKE_RE.search(p):
         return False
     tasks = tasks_dir(identity)
     if tasks is None:
         return False
     try:
-        metadata = json.loads((tasks / name / "meta.json").read_text(encoding="utf-8"))
+        metadata = json.loads(
+            (tasks / name / "meta.json").read_text(encoding="utf-8"),
+            object_pairs_hook=unique_json_object,
+        )
     except (OSError, ValueError):
         return False
     if not isinstance(metadata, dict):
@@ -261,11 +278,12 @@ def completed_session(name, p, identity):
     ):
         return False
 
-    r = sh("hermes", "kanban", "--board", board, "show", task_id, "--json")
+    env = dict(os.environ, HERMES_HOME=str(tasks.parent))
+    r = sh("hermes", "kanban", "--board", board, "show", task_id, "--json", env=env)
     if r.returncode != 0:
         return False
     try:
-        payload = json.loads(r.stdout)
+        payload = json.loads(r.stdout, object_pairs_hook=unique_json_object)
     except ValueError:
         return False
     task = payload.get("task") if isinstance(payload, dict) else None
