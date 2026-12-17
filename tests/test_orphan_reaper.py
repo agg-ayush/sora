@@ -78,6 +78,14 @@ class EmptySessionCleanupTest(unittest.TestCase):
         self.processes.append((411, 410))
         self.assert_preserved()
 
+    def test_preserves_redacted_thinking_non_empty_session(self):
+        self.pane = "(untitled)                 1 msgs\nredacted_thinking cannot be modified"
+        self.assert_preserved()
+
+    def test_preserves_redacted_thinking_active_session(self):
+        self.pane = "(untitled)                 0 msgs\nredacted_thinking cannot be modified\nworking — esc to interrupt"
+        self.assert_preserved()
+
 
 if __name__ == "__main__":
     unittest.main()

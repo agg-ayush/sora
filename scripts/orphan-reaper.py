@@ -99,6 +99,8 @@ def heal(name, p):
         # Don't restart here — kill the session; the T2 supervisor's recover
         # or the next kanban dispatch will respawn it. Note: this is a kill, not
         # a heal, but it's a *targeted* kill (a specific corruption, not idle).
+        if is_active(p) or not empty_session(name, p):
+            return None
         sh("tmux", "kill-session", "-t", name)
         return f"killed {name} (redacted_thinking corruption — supervisor will respawn)"
 
