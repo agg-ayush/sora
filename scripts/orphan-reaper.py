@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Heal exact safe prompts and reap only proven-empty inactive tier sessions.
+"""Heal exact safe prompts and reap proven-empty or completed inactive tier sessions.
 
 Designed for a `no_agent` cron: prints only when it acts.
 """
@@ -238,6 +238,42 @@ def empty_session(name, p, identity):
     return inactive(identity) and shell_only(identity)
 
 
+def completed_session(name, p, identity):
+    match = re.fullmatch(r"t2-(t_[0-9a-f]{8})", name)
+    if match is None or empty_picker_evidence(p):
+        return False
+    tasks = tasks_dir(identity)
+    if tasks is None:
+        return False
+    try:
+        metadata = json.loads((tasks / name / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(metadata, dict):
+        return False
+    task_id = match.group(1)
+    board = metadata.get("kanban_board")
+    if (
+        metadata.get("task_id") != name
+        or metadata.get("kanban_task_id") != task_id
+        or not isinstance(board, str)
+        or not board.strip()
+    ):
+        return False
+
+    r = sh("hermes", "kanban", "--board", board, "show", task_id, "--json")
+    if r.returncode != 0:
+        return False
+    try:
+        payload = json.loads(r.stdout)
+    except ValueError:
+        return False
+    task = payload.get("task") if isinstance(payload, dict) else None
+    if not isinstance(task, dict) or task.get("id") != task_id or task.get("status") != "done":
+        return False
+    return inactive(identity) and shell_only(identity)
+
+
 def main():
     actions = []
     for name in tmux_sessions():
@@ -254,17 +290,27 @@ def main():
             continue
 
         identity = session_identity(name)
-        if identity is None or not empty_session(name, p, identity):
+        if identity is None:
+            continue
+        empty = empty_session(name, p, identity)
+        completed = not empty and completed_session(name, p, identity)
+        if not empty and not completed:
             continue
 
         if session_identity(identity) != identity:
             continue
         final_pane = pane(identity)
-        if final_pane != p or is_active(final_pane) or not empty_session(name, final_pane, identity):
+        if final_pane != p or is_active(final_pane):
+            continue
+        if empty:
+            if not empty_session(name, final_pane, identity):
+                continue
+        elif not completed_session(name, final_pane, identity):
             continue
         r = sh("tmux", "kill-session", "-t", identity)
         if r.returncode == 0:
-            actions.append(f"reaped empty inactive session {name}")
+            kind = "empty" if empty else "completed"
+            actions.append(f"reaped {kind} inactive session {name}")
 
     if actions:
         print(f"[orphan-reaper {time.strftime('%Y-%m-%d %H:%M')}] {len(actions)} action(s):")

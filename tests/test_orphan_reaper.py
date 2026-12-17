@@ -320,6 +320,192 @@ class EmptySessionTest(ReaperHarness):
         self.assertEqual(self.kill_attempts, [])
 
 
+class CompletedSessionTest(ReaperHarness):
+    def setUp(self):
+        super().setUp()
+        self.name = "t2-t_ab12cd34"
+        self.task_id = "t_ab12cd34"
+        self.board = "scratch-board"
+        self.pane = "Implementation complete\n$ "
+        self.kanban_state = Path(self.tmp.name) / "kanban-state.json"
+        self.kanban_error = False
+        self.kanban_reads = 0
+        self.kanban_transition = None
+        self.write_metadata()
+        self.write_kanban("done")
+
+    def write_metadata(self, **overrides):
+        metadata = {
+            "task_id": self.name,
+            "kanban_task_id": self.task_id,
+            "kanban_board": self.board,
+        }
+        metadata.update(overrides)
+        task_dir = self.tasks / self.name
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+
+    def write_kanban(self, status, task_id=None):
+        self.kanban_state.write_text(json.dumps({
+            "task": {"id": task_id or self.task_id, "status": status},
+        }), encoding="utf-8")
+
+    def fake_sh(self, *args, **kwargs):
+        if args[:2] == ("hermes", "kanban"):
+            self.calls.append(args)
+            self.kanban_reads += 1
+            if self.kanban_transition and self.kanban_reads == 2:
+                self.write_kanban(self.kanban_transition)
+            if self.kanban_error:
+                return subprocess.CompletedProcess(args, 1, "", "unreadable")
+            try:
+                out = self.kanban_state.read_text(encoding="utf-8")
+            except OSError as exc:
+                return subprocess.CompletedProcess(args, 1, "", str(exc))
+            return subprocess.CompletedProcess(args, 0, out, "")
+        return super().fake_sh(*args, **kwargs)
+
+    def clear_run(self):
+        self.killed.clear()
+        self.killed_ids.clear()
+        self.kill_attempts.clear()
+        self.calls.clear()
+        self.kanban_reads = 0
+
+    def assert_preserved(self):
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def kanban_calls(self):
+        return [call for call in self.calls if call[:2] == ("hermes", "kanban")]
+
+    def test_reaps_exact_done_inactive_shell_only_non_empty_session(self):
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertEqual(self.kill_attempts[-1][3], self.session_id)
+        expected = ("hermes", "kanban", "--board", self.board, "show", self.task_id, "--json")
+        self.assertEqual(self.kanban_calls(), [expected, expected])
+
+    def test_preserves_non_exact_session_identities_without_reading_kanban(self):
+        for name in (
+            "t2-t_ab12cd34-impl",
+            "t2-t_ab12cd34-review-r1",
+            "t2-t_ab12cd345",
+            "t2-not-a-task",
+            "t1-t_ab12cd34",
+            "alp-t_ab12cd34",
+        ):
+            with self.subTest(name=name):
+                self.name = name
+                self.write_metadata()
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                self.assertEqual(self.kanban_calls(), [])
+
+    def test_preserves_every_non_terminal_kanban_state(self):
+        for status in ("active", "blocked", "needs-input", "needs_input", "review", "ready"):
+            with self.subTest(status=status):
+                self.write_kanban(status)
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+
+    def test_preserves_missing_task_or_kanban_state(self):
+        for missing in ("metadata", "task-directory", "kanban"):
+            with self.subTest(missing=missing):
+                if missing == "metadata":
+                    (self.tasks / self.name / "meta.json").unlink()
+                elif missing == "task-directory":
+                    (self.tasks / self.name / "meta.json").unlink()
+                    (self.tasks / self.name).rmdir()
+                else:
+                    self.kanban_state.unlink()
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                self.write_metadata()
+                self.write_kanban("done")
+
+    def test_preserves_contradictory_identity_or_board_metadata(self):
+        for overrides in (
+            {"task_id": "t2-t_deadbeef"},
+            {"kanban_task_id": "t_deadbeef"},
+            {"kanban_board": ""},
+            {"kanban_board": None},
+        ):
+            with self.subTest(overrides=overrides):
+                self.write_metadata(**overrides)
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+
+    def test_preserves_kanban_response_for_a_different_task(self):
+        self.write_kanban("done", task_id="t_deadbeef")
+        self.run_main()
+        self.assert_preserved()
+
+    def test_preserves_unreadable_or_malformed_state(self):
+        for failure in ("metadata-json", "kanban-json", "kanban-command", "kanban-shape"):
+            with self.subTest(failure=failure):
+                if failure == "metadata-json":
+                    (self.tasks / self.name / "meta.json").write_text("not json", encoding="utf-8")
+                elif failure == "kanban-json":
+                    self.kanban_state.write_text("{", encoding="utf-8")
+                elif failure == "kanban-command":
+                    self.kanban_error = True
+                else:
+                    self.kanban_state.write_text('{"task": []}', encoding="utf-8")
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                self.write_metadata()
+                self.write_kanban("done")
+                self.kanban_error = False
+
+    def test_preserves_recent_negative_or_unreadable_activity(self):
+        for activity, error in ((_NOW - 10, False), (-1, False), (_OLD, True)):
+            with self.subTest(activity=activity, error=error):
+                self.activity = activity
+                self.activity_error = error
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+
+    def test_preserves_active_process_and_any_child(self):
+        for panes, children in (
+            ([(410, "claude")], {}),
+            ([(410, "bash")], {410: [411]}),
+            ([(410, "bash"), (420, "bash")], {}),
+        ):
+            with self.subTest(panes=panes, children=children):
+                self.panes = panes
+                self.children = children
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+
+    def test_preserves_unreadable_process_state(self):
+        for field in ("panes_error", "ps_error"):
+            with self.subTest(field=field):
+                setattr(self, field, True)
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                setattr(self, field, False)
+
+    def test_done_task_with_empty_picker_evidence_keeps_empty_session_behavior(self):
+        self.pane = "(untitled) 0 msgs\n$ "
+        self.run_main()
+        self.assert_preserved()
+
+    def test_kanban_state_mutation_before_kill_aborts(self):
+        self.kanban_transition = "active"
+        self.run_main()
+        self.assert_preserved()
+        self.assertEqual(len(self.kanban_calls()), 2)
+
+
 class PromptApprovalTest(unittest.TestCase):
     def setUp(self):
         self.sent = []
