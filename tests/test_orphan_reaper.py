@@ -591,7 +591,13 @@ class StandardT2SessionTest(ReaperHarness):
         self.target_home = None
         self.kanban_reads = 0
         self.kanban_home_reads = []
+        self.kanban_pin_reads = []
         self.process_home = Path(self.tmp.name) / "process-home"
+        self.process_hermes_home = None
+        self.process_environment = None
+        self.process_boards = None
+        self.ambient_kanban_home = None
+        self.ambient_boards = None
         self.default_hermes = self.process_home / ".hermes"
         self.default_tasks = self.default_hermes / "tasks"
         (self.default_tasks / self.name).mkdir(parents=True)
@@ -608,6 +614,7 @@ class StandardT2SessionTest(ReaperHarness):
         self.calls.clear()
         self.kanban_reads = 0
         self.kanban_home_reads.clear()
+        self.kanban_pin_reads.clear()
 
     def assert_preserved(self):
         self.assertEqual(self.killed, [])
@@ -636,30 +643,53 @@ class StandardT2SessionTest(ReaperHarness):
         if args[:2] == ("hermes", "kanban"):
             self.calls.append(args)
             self.kanban_reads += 1
-            home = (kwargs.get("env") or os.environ).get("HERMES_HOME")
+            environment = kwargs.get("env") or os.environ
+            home = environment.get("HERMES_HOME")
+            kanban_home = environment.get("HERMES_KANBAN_HOME")
             self.kanban_home_reads.append(home)
+            self.kanban_pin_reads.append(kanban_home)
+            boards = self.boards
+            if self.process_boards is not None and home == str(self.process_hermes_home):
+                boards = self.process_boards
+            if self.ambient_boards is not None and kanban_home == str(self.ambient_kanban_home):
+                boards = self.ambient_boards
             if args[2:4] == ("boards", "list"):
                 if self.boards_error:
                     return subprocess.CompletedProcess(args, 1, "", "unreadable boards")
                 out = self.boards_raw if self.boards_raw is not None else json.dumps([
-                    {"slug": board} for board in self.boards
+                    {"slug": board} for board in boards
                 ])
                 return subprocess.CompletedProcess(args, 0, out, "")
             if len(args) >= 6 and args[2] == "--board":
                 board = args[3]
                 if board in self.board_errors:
                     return subprocess.CompletedProcess(args, 1, "", "unreadable task")
-                state = self.boards.get(board)
+                state = boards.get(board)
                 if state is None:
                     return subprocess.CompletedProcess(args, 1, "", f"no such task: {self.task_id}")
                 out = state if isinstance(state, str) else json.dumps(state)
                 return subprocess.CompletedProcess(args, 0, out, "")
             return subprocess.CompletedProcess(args, 1, "", "unexpected kanban command")
+        if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{pane_pid}":
+            return subprocess.CompletedProcess(args, 0, "410\n", "")
         return super().fake_sh(*args, **kwargs)
 
     def run_main(self):
-        with patch.object(reaper, "process_home", return_value=self.process_home, create=True):
-            super().run_main()
+        if self.process_environment is None:
+            entries = []
+            if self.process_hermes_home is not None:
+                entries.append(f"HERMES_HOME={self.process_hermes_home}".encode())
+            if self.process_home is not None:
+                entries.append(f"HOME={self.process_home}".encode())
+            self.process_environment = b"\0".join(entries) + (b"\0" if entries else b"")
+        environment = {"HERMES_HOME": str(self.hermes_home)}
+        if self.ambient_kanban_home is not None:
+            environment["HERMES_KANBAN_HOME"] = str(self.ambient_kanban_home)
+        with patch.object(reaper, "sh", side_effect=self.fake_sh), \
+                patch.object(reaper.time, "time", return_value=_NOW), \
+                patch.dict(os.environ, environment, clear=True), \
+                patch.object(Path, "read_bytes", return_value=self.process_environment):
+            reaper.main()
 
     def test_fix1_f7_unique_done_task_without_tmux_home_or_metadata_is_reaped(self):
         self.run_main()
@@ -715,6 +745,71 @@ class StandardT2SessionTest(ReaperHarness):
 
     def test_fix1_f7_invalid_default_metadata_is_not_replaced_by_board_search(self):
         self.write_default_metadata(kanban_task_id="t_deadbeef")
+        self.run_main()
+        self.assert_preserved()
+        self.assertEqual(self.kanban_calls(), [])
+
+    def test_fix2_f2_process_hermes_home_overrides_conflicting_process_home(self):
+        self.process_hermes_home = Path(self.tmp.name) / "target-hermes"
+        (self.process_hermes_home / "tasks" / self.name).mkdir(parents=True)
+        self.process_boards = {}
+        for target_status, should_reap, reads in (
+            ("active", False, 2),
+            ("done", True, 4),
+        ):
+            with self.subTest(target_status=target_status):
+                self.process_boards["default"] = {
+                    "task": {"id": self.task_id, "status": target_status},
+                }
+                self.set_board("default", "done")
+                self.clear_run()
+                self.run_main()
+                if should_reap:
+                    self.assertEqual(self.killed, [self.name])
+                else:
+                    self.assert_preserved()
+                self.assertEqual(
+                    self.kanban_home_reads, [str(self.process_hermes_home)] * reads
+                )
+
+    def test_fix2_f2_preserves_duplicate_or_unreadable_process_home_values(self):
+        for environment in (
+            b"HERMES_HOME=/target\0HERMES_HOME=/other\0HOME=/home\0",
+            b"HERMES_HOME=\xff\0HOME=/home\0",
+            b"HOME=/home\0HOME=/other\0",
+            b"HOME=\xff\0",
+        ):
+            with self.subTest(environment=environment):
+                self.process_environment = environment
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                self.assertEqual(self.kanban_calls(), [])
+
+    def test_fix2_f3_ambient_kanban_home_does_not_override_target_home(self):
+        self.ambient_kanban_home = Path(self.tmp.name) / "reaper-kanban"
+        self.ambient_boards = {}
+        for target_status, ambient_status, should_reap, reads in (
+            ("active", "done", False, 2),
+            ("done", "active", True, 4),
+        ):
+            with self.subTest(target_status=target_status, ambient_status=ambient_status):
+                self.set_board("default", target_status)
+                self.ambient_boards["default"] = {
+                    "task": {"id": self.task_id, "status": ambient_status},
+                }
+                self.clear_run()
+                self.run_main()
+                if should_reap:
+                    self.assertEqual(self.killed, [self.name])
+                else:
+                    self.assert_preserved()
+                self.assertEqual(self.kanban_home_reads, [str(self.default_hermes)] * reads)
+                self.assertEqual(self.kanban_pin_reads, [None] * reads)
+
+    def test_fix2_f4_dangling_metadata_symlink_preserves_session(self):
+        task_dir = self.default_tasks / self.name
+        (task_dir / "meta.json").symlink_to(task_dir / "missing.json")
         self.run_main()
         self.assert_preserved()
         self.assertEqual(self.kanban_calls(), [])

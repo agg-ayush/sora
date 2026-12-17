@@ -14,6 +14,12 @@ PREFIXES = ("t2-", "t1-", "alp-", "lea-")
 ACTIVE_MARKERS = ("esc to interrupt",)
 EMPTY_IDLE_SECONDS = 30 * 60
 SHELLS = {"sh", "bash", "dash", "zsh", "fish", "ksh"}
+KANBAN_PATH_ENV_VARS = {
+    "HERMES_KANBAN_HOME",
+    "HERMES_KANBAN_DB",
+    "HERMES_KANBAN_WORKSPACES_ROOT",
+    "HERMES_KANBAN_ATTACHMENTS_ROOT",
+}
 
 COMPACT_PROMPT_RE = re.compile(
     r"\A[ \t]{0,2}Compact this conversation\? \[y/N\]\n"
@@ -185,15 +191,22 @@ def process_home(identity):
         entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\x00")
     except (OSError, ValueError):
         return None
+    hermes_homes = [
+        entry[len(b"HERMES_HOME="):] for entry in entries if entry.startswith(b"HERMES_HOME=")
+    ]
     homes = [entry[len(b"HOME="):] for entry in entries if entry.startswith(b"HOME=")]
-    if len(homes) != 1:
+    if len(hermes_homes) > 1 or len(homes) > 1:
         return None
     try:
-        home = homes[0].decode("utf-8")
+        if hermes_homes:
+            path = Path(hermes_homes[0].decode("utf-8"))
+            return path if path.is_absolute() else None
+        if len(homes) != 1:
+            return None
+        path = Path(homes[0].decode("utf-8"))
     except UnicodeDecodeError:
         return None
-    path = Path(home)
-    return path if path.is_absolute() else None
+    return path / ".hermes" if path.is_absolute() else None
 
 
 def task_linked(name, identity):
@@ -334,21 +347,27 @@ def completed_session(name, p, identity):
         home = process_home(identity)
         if home is None:
             return False
-        tasks = home / ".hermes" / "tasks"
+        tasks = home / "tasks"
     if tasks is None:
         return False
 
     task_id = match.group(1)
-    env = dict(os.environ, HERMES_HOME=str(tasks.parent))
+    env = {key: value for key, value in os.environ.items() if key not in KANBAN_PATH_ENV_VARS}
+    env["HERMES_HOME"] = str(tasks.parent)
+    metadata_path = tasks / name / "meta.json"
     try:
-        metadata = json.loads(
-            (tasks / name / "meta.json").read_text(encoding="utf-8"),
-            object_pairs_hook=unique_json_object,
-        )
+        metadata_path.lstat()
     except FileNotFoundError:
         if configured or not unique_done_task(task_id, env):
             return False
         return inactive(identity) and shell_only(identity)
+    except OSError:
+        return False
+    try:
+        metadata = json.loads(
+            metadata_path.read_text(encoding="utf-8"),
+            object_pairs_hook=unique_json_object,
+        )
     except (OSError, ValueError):
         return False
     if not isinstance(metadata, dict):
