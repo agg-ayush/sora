@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Heal exact safe prompts and reap only proven-empty inactive tier sessions.
+"""Heal exact safe prompts and reap proven-empty or completed inactive tier sessions.
 
 Designed for a `no_agent` cron: prints only when it acts.
 """
 import json
+import os
 import re
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -13,6 +15,12 @@ PREFIXES = ("t2-", "t1-", "alp-", "lea-")
 ACTIVE_MARKERS = ("esc to interrupt",)
 EMPTY_IDLE_SECONDS = 30 * 60
 SHELLS = {"sh", "bash", "dash", "zsh", "fish", "ksh"}
+KANBAN_PATH_ENV_VARS = {
+    "HERMES_KANBAN_HOME",
+    "HERMES_KANBAN_DB",
+    "HERMES_KANBAN_WORKSPACES_ROOT",
+    "HERMES_KANBAN_ATTACHMENTS_ROOT",
+}
 
 COMPACT_PROMPT_RE = re.compile(
     r"\A[ \t]{0,2}Compact this conversation\? \[y/N\]\n"
@@ -25,14 +33,24 @@ RATE_LIMIT_PROMPT_RE = re.compile(
 )
 REDACTED_RE = re.compile(r"\A[ \t]{0,2}redacted_thinking cannot be modified\Z")
 EMPTY_PICKER_RE = re.compile(r"[ \t]{0,2}\(untitled\)[ \t]+0 msgs[ \t]*")
+PICKER_LIKE_RE = re.compile(r"\(untitled\)|\b\d+[ \t]+msgs\b")
 SHELL_PROMPT_RE = re.compile(r"(?:\S.*)?[$#%]")
 
 
-def sh(*args, timeout=15):
+def sh(*args, timeout=15, env=None):
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
     except Exception:
         return subprocess.CompletedProcess(args, 1, "", "timeout")
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
 
 
 def tmux_sessions():
@@ -143,16 +161,62 @@ def empty_picker_evidence(p):
     )
 
 
-def tasks_dir(identity):
+def configured_tasks_dir(identity):
     r = sh("tmux", "show-environment", "-t", identity, "HERMES_HOME")
+    if r.returncode != 0:
+        if "unknown variable" in r.stderr.lower():
+            return False, None
+        return True, None
     lines = r.stdout.splitlines()
-    if r.returncode != 0 or len(lines) != 1 or not lines[0].startswith("HERMES_HOME="):
-        return None
+    if len(lines) != 1 or not lines[0].startswith("HERMES_HOME="):
+        return True, None
     home = lines[0][len("HERMES_HOME="):].strip()
     if not home or "\x00" in home:
-        return None
+        return True, None
     path = Path(home).expanduser()
-    return path / "tasks" if path.is_absolute() else None
+    return True, path / "tasks" if path.is_absolute() else None
+
+
+def tasks_dir(identity):
+    return configured_tasks_dir(identity)[1]
+
+
+def process_path_evidence(identity):
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(identity), "#{pane_pid}")
+    try:
+        if r.returncode != 0 or len(r.stdout.splitlines()) != 1:
+            return None
+        pid = int(r.stdout.strip())
+        if pid <= 0:
+            return None
+        entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\x00")
+    except (OSError, ValueError):
+        return None
+
+    values = {}
+    for key in ("HERMES_HOME", "HOME", "HERMES_KANBAN_HOME", "HERMES_KANBAN_DB"):
+        prefix = f"{key}=".encode()
+        matches = [entry[len(prefix):] for entry in entries if entry.startswith(prefix)]
+        if len(matches) > 1:
+            return None
+        if not matches:
+            continue
+        try:
+            value = matches[0].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        if not Path(value).is_absolute():
+            return None
+        values[key] = value
+
+    if "HERMES_HOME" in values:
+        home = Path(values["HERMES_HOME"])
+    elif "HOME" in values:
+        home = Path(values["HOME"]) / ".hermes"
+    else:
+        home = None
+    pins = {key: values[key] for key in ("HERMES_KANBAN_HOME", "HERMES_KANBAN_DB") if key in values}
+    return home, pins
 
 
 def task_linked(name, identity):
@@ -217,23 +281,149 @@ def shell_only(name):
     processes = sh("ps", "-axo", "pid=,ppid=")
     if processes.returncode != 0 or processes.stderr.strip():
         return False
+    seen_pane = False
     for line in processes.stdout.splitlines():
         fields = line.split()
         if len(fields) != 2:
             return False
         try:
-            _, ppid = (int(field) for field in fields)
+            process_pid, ppid = (int(field) for field in fields)
         except ValueError:
             return False
+        if process_pid == pid:
+            seen_pane = True
         if ppid == pid:
             return False
-    return True
+    return seen_pane
 
 
 def empty_session(name, p, identity):
     if not empty_picker_evidence(p):
         return False
     if task_linked(name, identity) is not False:
+        return False
+    return inactive(identity) and shell_only(identity)
+
+
+def read_kanban_task(board, task_id, env):
+    r = sh("hermes", "kanban", "--board", board, "show", task_id, "--json", env=env)
+    if r.returncode != 0:
+        if r.stderr.strip() == f"no such task: {task_id}":
+            return True, None
+        return False, None
+    try:
+        payload = json.loads(r.stdout, object_pairs_hook=unique_json_object)
+    except ValueError:
+        return False, None
+    task = payload.get("task") if isinstance(payload, dict) else None
+    if not isinstance(task, dict) or task.get("id") != task_id:
+        return False, None
+    return True, task
+
+
+def unique_done_task(task_id, env):
+    r = sh("hermes", "kanban", "boards", "list", "--json", env=env)
+    if r.returncode != 0:
+        return False
+    try:
+        payload = json.loads(r.stdout, object_pairs_hook=unique_json_object)
+    except ValueError:
+        return False
+    if not isinstance(payload, list):
+        return False
+    boards = []
+    for entry in payload:
+        board = entry.get("slug") if isinstance(entry, dict) else None
+        if not isinstance(board, str) or not board.strip() or board in boards:
+            return False
+        boards.append(board)
+
+    matches = []
+    for board in boards:
+        readable, task = read_kanban_task(board, task_id, env)
+        if not readable:
+            return False
+        if task is not None:
+            matches.append(task)
+    return len(matches) == 1 and matches[0].get("status") == "done"
+
+
+def genuinely_missing(path):
+    if not path.is_absolute():
+        return False
+    current = Path(path.anchor)
+    parts = path.parts[1:]
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if index < len(parts) - 1:
+            try:
+                if stat.S_ISLNK(info.st_mode):
+                    info = current.stat()
+            except OSError:
+                return False
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+    return False
+
+
+def completed_session(name, p, identity):
+    match = re.fullmatch(r"t2-(t_[0-9a-f]{8})", name)
+    if match is None or PICKER_LIKE_RE.search(p):
+        return False
+    configured, tasks = configured_tasks_dir(identity)
+    path_evidence = process_path_evidence(identity)
+    if path_evidence is None:
+        return False
+    home, target_kanban_pins = path_evidence
+    if not configured:
+        if home is None:
+            return False
+        tasks = home / "tasks"
+    if tasks is None:
+        return False
+
+    task_id = match.group(1)
+    env = {key: value for key, value in os.environ.items() if key not in KANBAN_PATH_ENV_VARS}
+    env["HERMES_HOME"] = str(tasks.parent)
+    env.update(target_kanban_pins)
+    if "HERMES_KANBAN_DB" in target_kanban_pins:
+        # Explicit board lookups honor the DB pin only in the target worker context.
+        env["HERMES_KANBAN_TASK"] = task_id
+    metadata_path = tasks / name / "meta.json"
+    try:
+        metadata_path.lstat()
+    except FileNotFoundError:
+        if configured or not genuinely_missing(metadata_path) or not unique_done_task(task_id, env):
+            return False
+        return inactive(identity) and shell_only(identity)
+    except OSError:
+        return False
+    try:
+        metadata = json.loads(
+            metadata_path.read_text(encoding="utf-8"),
+            object_pairs_hook=unique_json_object,
+        )
+    except (OSError, ValueError):
+        return False
+    if not isinstance(metadata, dict):
+        return False
+    board = metadata.get("kanban_board")
+    if (
+        metadata.get("task_id") != name
+        or metadata.get("kanban_task_id") != task_id
+        or not isinstance(board, str)
+        or not board.strip()
+    ):
+        return False
+
+    readable, task = read_kanban_task(board, task_id, env)
+    if not readable or task is None or task.get("status") != "done":
         return False
     return inactive(identity) and shell_only(identity)
 
@@ -254,17 +444,27 @@ def main():
             continue
 
         identity = session_identity(name)
-        if identity is None or not empty_session(name, p, identity):
+        if identity is None:
+            continue
+        empty = empty_session(name, p, identity)
+        completed = not empty and completed_session(name, p, identity)
+        if not empty and not completed:
             continue
 
         if session_identity(identity) != identity:
             continue
         final_pane = pane(identity)
-        if final_pane != p or is_active(final_pane) or not empty_session(name, final_pane, identity):
+        if final_pane != p or is_active(final_pane):
+            continue
+        if empty:
+            if not empty_session(name, final_pane, identity):
+                continue
+        elif not completed_session(name, final_pane, identity):
             continue
         r = sh("tmux", "kill-session", "-t", identity)
         if r.returncode == 0:
-            actions.append(f"reaped empty inactive session {name}")
+            kind = "empty" if empty else "completed"
+            actions.append(f"reaped {kind} inactive session {name}")
 
     if actions:
         print(f"[orphan-reaper {time.strftime('%Y-%m-%d %H:%M')}] {len(actions)} action(s):")
