@@ -124,17 +124,16 @@ holo dash   # open the web dashboard (localhost:9119)
 
 ## Self-healing watchdog
 
-The `orphan-reaper.py` cron (every 30 min) doesn't just kill idle sessions — it
-**heals recoverable failure modes** before considering a session idle:
+The `orphan-reaper.py` cron (every 30 min) heals only exact current prompt blocks:
 
 - **Context compaction prompt** → auto-answer "y" (compact the conversation)
-- **`redacted_thinking` corruption** → kill + supervisor respawns (targeted kill)
+- **Exact final `redacted_thinking` corruption block** → kill + supervisor respawns
 - **Rate-limit prompt** (`/rate-limit-options`) → auto-press option 1 (stop + wait)
-- **Stuck prompt** (y/n question) → auto-answer "y" (proceed)
 
-Only kills genuinely idle sessions (no active work, no recoverable failure, no
-prompt to answer). Never kills an actively-working session or a session at a
-prompt waiting for a steer.
+It deletes only inactive, shell-only sessions with `(untitled)` and `0 msgs`
+picker evidence, no child processes, and no task linkage. Missing, contradictory,
+or unreadable evidence preserves the session. Generic y/n prompts are never
+answered automatically.
 
 See `docs/hermes-tiers-reference.md` for the full architecture reference.
 

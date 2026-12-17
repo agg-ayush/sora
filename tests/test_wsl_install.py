@@ -68,14 +68,33 @@ def _hermes_stub(calls: Path, state: Path) -> str:
               echo '⚠ Cron store /tmp/cron is NOT writable (Permission denied) — scheduled jobs are being skipped; fix permissions. See `hermes cron status`.'
               exit 0
             fi
-            if [ -f {state}/cron ]; then
+            if [ -s {state}/cron ]; then
               if grep -q '|' {state}/cron; then
-                while IFS='|' read -r id name; do printf '  %s [scheduled]\n    Name: %s\n' "$id" "$name"; done < {state}/cron
+                while IFS='|' read -r id name schedule status; do
+                  script="$name.py"
+                  [ "$name" != auto-complete-merged ] || script=auto_complete_merged.py
+                  printf '  %s [%s]\n    Name: %s\n    Schedule: %s\n    Repeat: ∞\n    Deliver: local\n    Script: %s\n    Mode: no-agent (script stdout delivered directly)\n' \
+                    "$id" "${{status:-active}}" "$name" "${{schedule:-unknown}}" "$script"
+                done < {state}/cron
               else
                 sed 's/^/  Name: /' {state}/cron
               fi
+              printf "\n  ⚠  Scheduler is not ready for profile 'default': no gateway serves it and no fresh ticker heartbeat.\n     If no gateway is running: hermes gateway install\n                    sudo hermes gateway install --system  # Linux servers\n     Check status:  hermes cron status\n"
+            else
+              printf "No scheduled jobs in profile 'default'.\nCreate one with 'hermes cron create ...' or the /cron command in chat.\n"
             fi; exit 0 ;;
-          "cron create") while [ $# -gt 0 ]; do [ "$1" = --name ] && echo "$2" >> {state}/cron; shift; done; exit 0 ;;
+          "cron create") name= schedule=$3 status=active
+            while [ $# -gt 0 ]; do
+              [ "$1" = --name ] && name=$2
+              [ "$1" = --paused ] && status=paused
+              shift
+            done
+            if [ "$name" = auto-complete-merged ] && [ -n "${{HERMES_STUB_AUTO_COMPLETE_CREATE_FAIL:-}}" ]; then
+              echo "auto-complete-merged: boom" >&2; exit 1
+            fi
+            id="$(printf 'job%05d' "$(grep -c 'cron create' {calls})")"
+            printf '%s|%s|%s|%s\n' "$id" "$name" "$schedule" "$status" >> {state}/cron
+            exit 0 ;;
           "cron remove") [ -z "${{HERMES_STUB_CRON_REMOVE_FAIL:-}}" ] || {{ echo "cron remove: boom" >&2; exit 1; }}
             [ ! -f {state}/cron ] || {{ grep -v "^$3|" {state}/cron > {state}/cron.next || true; mv {state}/cron.next {state}/cron; }}; exit 0 ;;
           "plugins list") [ -f {state}/plugins ] && sed 's/^/enabled local /' {state}/plugins; exit 0 ;;
@@ -328,7 +347,7 @@ class HostProfileStepTest(_SandboxCase):
         calls = sb.calls_text()
         self.assertNotIn("gateway install", calls)
         self.assertIn("plugins install obra/superpowers", calls)
-        self.assertEqual(calls.count("hermes cron create"), 3)
+        self.assertEqual(calls.count("hermes cron create"), 4)
         self.assertNotIn("--deliver telegram", calls)
 
     def test_rerun_creates_no_cron_jobs_or_plugins(self):
@@ -342,7 +361,66 @@ class HostProfileStepTest(_SandboxCase):
         self.assertNotIn("cron create", calls)
         self.assertNotIn("plugins install", calls)
         self.assertIn("plugin superpowers already present", r.stdout)
-        self.assertIn("3 already present", r.stdout)
+        self.assertIn("4 already present", r.stdout)
+
+    def test_f8_auto_complete_create_failure_propagates_and_retry_installs_once(self):
+        sb = self.sandbox()
+        failed = self.run_step(sb, {"HERMES_STUB_AUTO_COMPLETE_CREATE_FAIL": "1"})
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertNotIn("host step done", failed.stdout)
+        self.assertNotIn("auto-complete-merged", (sb.state / "cron").read_text())
+
+        retried = self.run_step(sb)
+        self.assertOk(retried)
+        rows = [row for row in (sb.state / "cron").read_text().splitlines() if "auto-complete-merged" in row]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].split("|")[2:], ["every 5m", "active"])
+
+        self.assertOk(self.run_step(sb))
+        rows = [row for row in (sb.state / "cron").read_text().splitlines() if "auto-complete-merged" in row]
+        self.assertEqual(len(rows), 1)
+
+    def test_f9_paused_or_wrong_schedule_auto_complete_is_rejected_loudly(self):
+        for schedule, status in (("every 5m", "paused"), ("every 10m", "active")):
+            with self.subTest(schedule=schedule, status=status):
+                sb = self.sandbox()
+                sb.state.mkdir()
+                (sb.state / "cron").write_text(f"auto1234|auto-complete-merged|{schedule}|{status}\n")
+                result = self.run_step(sb)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("host step done", result.stdout)
+                self.assertIn("auto-complete-merged", result.stdout + result.stderr)
+                self.assertIn("every 5m", result.stdout + result.stderr)
+                self.assertEqual((sb.state / "cron").read_text().count("auto-complete-merged"), 1)
+
+                retried = self.run_step(sb)
+                self.assertNotEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+                self.assertNotIn("host step done", retried.stdout)
+                self.assertEqual((sb.state / "cron").read_text().count("auto-complete-merged"), 1)
+
+    def test_f10_upgrade_merges_watchdog_expectation_once_and_preserves_settings(self):
+        sb = self.sandbox()
+        existing = {
+            "expect": ["orphan-reaper"],
+            "channel": "custom-channel",
+            "notify": False,
+            "repo": "/custom/repo",
+            "nested": {"keep": [1, 2]},
+        }
+        self.installed_watchdog(sb).parent.mkdir(parents=True)
+        self.installed_watchdog(sb).write_text(json.dumps(existing))
+        self.assertOk(self.run_step(sb))
+        upgraded = json.loads(self.installed_watchdog(sb).read_text())
+        self.assertEqual(upgraded["expect"], ["orphan-reaper", "auto-complete-merged"])
+        self.assertEqual(upgraded["channel"], "custom-channel")
+        self.assertIs(upgraded["notify"], False)
+        self.assertEqual(upgraded["repo"], "/custom/repo")
+        self.assertEqual(upgraded["nested"], {"keep": [1, 2]})
+
+        self.assertOk(self.run_step(sb))
+        rerun = json.loads(self.installed_watchdog(sb).read_text())
+        self.assertEqual(rerun, upgraded)
+        self.assertEqual(rerun["expect"].count("auto-complete-merged"), 1)
 
     def test_gateway_opt_in_installs_and_warns_without_systemd(self):
         sb = self.sandbox()
@@ -364,7 +442,7 @@ class HostProfileStepTest(_SandboxCase):
         r = self.run_step(sb, {"HERMES_INSTALL_GATEWAY": "true", "HERMES_STUB_GATEWAY_FAIL": "1"})
         self.assertLoudGatewayFailure(r, "'hermes gateway install --if-missing' failed")
         self.assertIn("systemd is not running", r.stderr)
-        self.assertEqual(sb.calls_text().count("hermes cron create"), 3, "the rest of the profile still installs")
+        self.assertEqual(sb.calls_text().count("hermes cron create"), 4, "the rest of the profile still installs")
 
     def test_gateway_opt_in_without_hermes_is_loud(self):
         sb = self.sandbox()
@@ -437,7 +515,10 @@ class HostProfileStepTest(_SandboxCase):
                 r = self.run_step(sb)
                 self.assertOk(r)
                 self.assertIn("alerts via Telegram", r.stdout)
-                self.assertEqual(json.loads(self.installed_watchdog(sb).read_text()), cfg, "never rewritten")
+                upgraded = json.loads(self.installed_watchdog(sb).read_text())
+                self.assertEqual(upgraded["expect"].count("auto-complete-merged"), 1)
+                self.assertEqual({k: v for k, v in upgraded.items() if k != "expect"},
+                                 {k: v for k, v in cfg.items() if k != "expect"})
 
     def test_wsl_quiet_for_local_watchdog(self):
         for cfg in ({"expect": [], "telegram": False}, {"expect": [], "channel": None, "telegram": False}):
@@ -835,7 +916,7 @@ class BootstrapTest(_SandboxCase):
         self.assertIn("nvm install --lts", calls)
         self.assertIn("nvm alias default lts/*", calls)
         self.assertNotIn("gateway install", calls)
-        self.assertEqual(calls.count("hermes cron create"), 3)
+        self.assertEqual(calls.count("hermes cron create"), 4)
         self.assertIn("plugins install obra/superpowers", calls)
         self.assertIn("[host-profile] host profile: wsl", r.stdout)
         self.assertEqual(r.stdout.count("systemd is not running"), 1)

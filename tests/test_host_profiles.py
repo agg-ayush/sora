@@ -1,11 +1,15 @@
 """hosts/<profile>/ must stay secret-free, portable, and installable by setup-hermes.sh."""
 
+import contextlib
+import io
 import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -56,6 +60,20 @@ class HostProfileTest(unittest.TestCase):
                     shared = _ROOT / "scripts" / j["script"]
                     own = prof / "scripts" / j["script"]
                     self.assertTrue(shared.is_file() or own.is_file(), f"{prof.name}/{j['name']}: script {j['script']} not in repo")
+
+    def test_merged_completion_is_scheduled_and_watched(self):
+        for prof in _PROFILES:
+            with self.subTest(profile=prof.name):
+                jobs = json.loads((prof / "cron-jobs.json").read_text())["jobs"]
+                matching = [j for j in jobs if j.get("script") == "auto_complete_merged.py"]
+                self.assertEqual(len(matching), 1)
+                job = matching[0]
+                self.assertEqual(job["schedule"], "every 5m")
+                self.assertIs(job["no_agent"], True)
+                self.assertEqual(job["deliver"], "local")
+                self.assertIs(job["enabled"], True)
+                expected = json.loads((prof / "watchdog.json").read_text())["expect"]
+                self.assertEqual(expected.count(job["name"]), 1)
 
     def test_mac_never_delivers_to_telegram(self):
         data = json.loads((_HOSTS / "mac" / "cron-jobs.json").read_text())
@@ -144,12 +162,175 @@ class HelperTest(unittest.TestCase):
         out = host_profile.deep_merge({"a": {"b": 1, "c": [1]}, "k": 1}, {"a": {"c": [2]}, "n": 3})
         self.assertEqual(out, {"a": {"b": 1, "c": [2]}, "k": 1, "n": 3})
 
+    @staticmethod
+    def cron_row(name="auto-complete-merged", script="auto_complete_merged.py", identity="abcdefgh"):
+        lines = [f"  {identity} [active]"]
+        if name is not None:
+            lines.append(f"    Name:      {name}")
+        lines += [
+            "    Schedule:  every 5m",
+            "    Repeat:    ∞",
+            "    Deliver:   local",
+        ]
+        if script is not None:
+            lines.append(f"    Script:    {script}")
+        lines.append("    Mode:      no-agent (script stdout delivered directly)")
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def empty_cron_listing():
+        return (
+            "No scheduled jobs in profile 'default'.\n"
+            "Create one with 'hermes cron create ...' or the /cron command in chat.\n"
+        )
+
+    @staticmethod
+    def no_gateway_footer():
+        return (
+            "  ⚠  Scheduler is not ready for profile 'default': no gateway serves it and no fresh ticker heartbeat.\n"
+            "     If no gateway is running: hermes gateway install\n"
+            "                    sudo hermes gateway install --system  # Linux servers\n"
+            "     Check status:  hermes cron status\n"
+        )
+
+    def install_auto_complete(self, listing):
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[1:4] == ["cron", "list", "--all"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=listing, stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as d:
+            jobs_file = Path(d) / "cron-jobs.json"
+            jobs_file.write_text(json.dumps({"jobs": [{
+                "name": "auto-complete-merged",
+                "schedule": "every 5m",
+                "script": "auto_complete_merged.py",
+                "no_agent": True,
+                "deliver": "local",
+                "enabled": True,
+            }]}))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = host_profile.install_cron_jobs(jobs_file, False, run=run)
+        return result, calls, output.getvalue()
+
+    def test_fix2_f4_rejects_incomplete_and_unnamed_cron_rows_without_create(self):
+        listings = (
+            self.cron_row(name=None),
+            self.cron_row() + self.cron_row(name=None, identity="ijklmnop"),
+        )
+        for listing in listings:
+            with self.subTest(listing=listing):
+                result, calls, _ = self.install_auto_complete(listing)
+                self.assertEqual(result, 1)
+                self.assertFalse(any("create" in cmd for cmd in calls))
+
+    def test_fix3_f2_rejects_unnamed_sentinel_cron_rows_without_create(self):
+        listings = (
+            self.cron_row(name="(unnamed)"),
+            self.cron_row() + self.cron_row(name="(unnamed)", identity="ijklmnop"),
+        )
+        for listing in listings:
+            with self.subTest(listing=listing):
+                result, calls, _ = self.install_auto_complete(listing)
+                self.assertEqual(result, 1)
+                self.assertFalse(any("create" in cmd for cmd in calls))
+
+    def test_fix3_f3_creates_auto_complete_from_empty_profile_listing(self):
+        result, calls, _ = self.install_auto_complete(self.empty_cron_listing())
+        self.assertEqual(result, 0)
+        creates = [cmd for cmd in calls if cmd[1:3] == ["cron", "create"]]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(creates[0][creates[0].index("--name") + 1], "auto-complete-merged")
+
+    def test_fix3_f3_accepts_no_gateway_footer_without_duplicate_create(self):
+        listing = self.cron_row() + "\n" + self.no_gateway_footer()
+        result, calls, output = self.install_auto_complete(listing)
+        self.assertEqual(result, 0)
+        self.assertIn("1 already present", output)
+        self.assertFalse(any("create" in cmd for cmd in calls))
+
+    def test_fix3_f3_rejects_malformed_rows_and_nonexact_listing_text(self):
+        listings = (
+            "",
+            self.empty_cron_listing().replace("or the /cron", "or /cron"),
+            self.empty_cron_listing() + "  malformed\n",
+            "  malformed\n" + self.empty_cron_listing(),
+            self.cron_row() + "\n" + self.no_gateway_footer().replace("no fresh ticker heartbeat", "no ticker heartbeat"),
+            self.cron_row() + "  malformed\n\n" + self.no_gateway_footer(),
+        )
+        for listing in listings:
+            with self.subTest(listing=listing):
+                result, calls, _ = self.install_auto_complete(listing)
+                self.assertEqual(result, 1)
+                self.assertFalse(any("create" in cmd for cmd in calls))
+
+    def test_fix2_f5_rejects_wrong_or_missing_merged_completion_payload(self):
+        for script in ("wrong_payload.py", None):
+            with self.subTest(script=script):
+                result, calls, output = self.install_auto_complete(self.cron_row(script=script))
+                self.assertEqual(result, 1)
+                self.assertIn("auto-complete-merged", output)
+                self.assertFalse(any("create" in cmd for cmd in calls))
+
+    def test_fix2_f6_watchdog_upgrade_adds_only_merged_completion(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "profile-watchdog.json"
+            dest = Path(d) / "watchdog.json"
+            src.write_text(json.dumps({"expect": [
+                "orphan-reaper", "hermes-hygiene", "auth-canary", "auto-complete-merged",
+            ]}))
+            original = {
+                "expect": ["orphan-reaper"],
+                "channel": "custom-channel",
+                "notify": False,
+                "nested": {"keep": [1, 2]},
+            }
+            dest.write_text(json.dumps(original))
+            expected = dict(original, expect=["orphan-reaper", "auto-complete-merged"])
+            self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 0)
+            self.assertEqual(json.loads(dest.read_text()), expected)
+            self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 0)
+            self.assertEqual(json.loads(dest.read_text()), expected)
+
+    def test_fix2_f9_failed_atomic_watchdog_write_preserves_settings_and_retries(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "profile-watchdog.json"
+            dest = Path(d) / "watchdog.json"
+            src.write_text(json.dumps({"expect": ["auto-complete-merged"]}))
+            original = {"expect": ["orphan-reaper"], "channel": "custom", "nested": {"keep": True}}
+            original_bytes = (json.dumps(original) + "\n").encode()
+            dest.write_bytes(original_bytes)
+            replacements = []
+
+            def fail_replace(source, target):
+                replacements.append((Path(source), Path(target)))
+                raise OSError("disk full")
+
+            output = io.StringIO()
+            with patch.object(host_profile.os, "replace", side_effect=fail_replace), contextlib.redirect_stdout(output):
+                self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 1)
+            self.assertEqual(dest.read_bytes(), original_bytes)
+            self.assertEqual(len(replacements), 1)
+            self.assertEqual(replacements[0][0].parent, dest.parent)
+            self.assertEqual(replacements[0][1], dest)
+
+            self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 0)
+            self.assertEqual(json.loads(dest.read_text()), dict(
+                original, expect=["orphan-reaper", "auto-complete-merged"],
+            ))
+
     def test_existing_jobs_are_never_recreated(self):
         calls = []
 
         def run(cmd, **kw):
             calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, stdout="    Name:      orphan-reaper\n    Name:      auth-canary\n", stderr="")
+            listing = self.cron_row(name="orphan-reaper", script="orphan-reaper.py")
+            listing += self.cron_row(name="auth-canary", script="auth-canary.py", identity="ijklmnop")
+            return subprocess.CompletedProcess(cmd, 0, stdout=listing, stderr="")
 
         jobs = _HOSTS / "mac" / "cron-jobs.json"
         host_profile.install_cron_jobs(jobs, True, run=run)

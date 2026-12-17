@@ -1,6 +1,7 @@
 {
   "expect": [
     "orphan-reaper",
+    "auto-complete-merged",
     "hermes-hygiene",
     "auth-canary"
   ],

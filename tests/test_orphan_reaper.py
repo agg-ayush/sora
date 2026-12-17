@@ -1,0 +1,546 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+_ROOT = Path(__file__).resolve().parent.parent
+_SPEC = importlib.util.spec_from_file_location("orphan_reaper", _ROOT / "scripts" / "orphan-reaper.py")
+reaper = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = reaper
+_SPEC.loader.exec_module(reaper)
+
+_NOW = 1_800_000_000
+_OLD = _NOW - 3_600
+
+
+class ReaperHarness(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tasks = Path(self.tmp.name) / "default-home" / "tasks"
+        self.tasks.mkdir(parents=True)
+        self.hermes_home = self.tasks.parent
+        self.target_home = self.hermes_home
+        self.name = "alp-empty"
+        self.session_id = "$41"
+        self.session_exists = True
+        self.survivor = False
+        self.pane = "(untitled)                 0 msgs\n$ "
+        self.activity = _OLD
+        self.panes = [(410, "bash")]
+        self.current_panes = None
+        self.children = {}
+        self.calls = []
+        self.killed = []
+        self.killed_ids = []
+        self.kill_attempts = []
+        self.activity_error = False
+        self.panes_error = False
+        self.ps_error = False
+        self.ps_style = "linux"
+        self.transition = None
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def after_validation(self, evidence):
+        if self.transition == "activity" and evidence == "activity":
+            self.activity = _NOW
+            self.transition = None
+        elif self.transition == "task" and evidence == "panes":
+            (self.tasks / self.name).mkdir()
+            self.transition = None
+        elif evidence == "ps" and self.transition in {"child", "exit", "replace", "prefix"}:
+            transition = self.transition
+            self.transition = None
+            if transition == "child":
+                self.children[410] = [411]
+            else:
+                self.session_exists = transition == "replace"
+                self.survivor = transition == "prefix"
+                if transition == "replace":
+                    self.session_id = "$99"
+
+    def fake_sh(self, *args, **kwargs):
+        self.calls.append(args)
+        if args == ("tmux", "ls"):
+            return subprocess.CompletedProcess(args, 0, f"{self.name}: 1 windows\n", "")
+        if args[:3] == ("tmux", "capture-pane", "-t"):
+            return subprocess.CompletedProcess(args, 0, self.pane, "")
+        if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{session_id}":
+            rc = 0 if self.session_exists else 1
+            out = f"{self.session_id}\n" if rc == 0 else ""
+            return subprocess.CompletedProcess(args, rc, out, "missing" if rc else "")
+        if args[:3] == ("tmux", "show-environment", "-t") and args[-1] == "HERMES_HOME":
+            rc = 0 if self.session_exists and self.target_home is not None else 1
+            out = f"HERMES_HOME={self.target_home}\n" if rc == 0 else ""
+            return subprocess.CompletedProcess(args, rc, out, "unknown variable" if rc else "")
+        if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{session_activity}":
+            rc = 1 if self.activity_error or not self.session_exists else 0
+            out = "" if rc else f"{self.activity}\n"
+            self.after_validation("activity")
+            return subprocess.CompletedProcess(args, rc, out, "unreadable" if rc else "")
+        if args[:2] == ("tmux", "list-panes"):
+            rc = 1 if self.panes_error else 0
+            panes = self.panes if "-s" in args else (self.current_panes or self.panes)
+            out = "" if rc else "".join(f"{pid}\t{command}\n" for pid, command in panes)
+            self.after_validation("panes")
+            return subprocess.CompletedProcess(args, rc, out, "unreadable" if rc else "")
+        if args[:2] == ("ps", "--ppid"):
+            if self.ps_style == "bsd":
+                return subprocess.CompletedProcess(args, 2, "", "ps: illegal option -- -")
+            pids = self.children.get(int(args[2]), [])
+            rc = 2 if self.ps_error else (0 if pids else 1)
+            out = "" if self.ps_error else "".join(f"{pid}\n" for pid in pids)
+            self.after_validation("ps")
+            return subprocess.CompletedProcess(args, rc, out, "unreadable" if self.ps_error else "")
+        if args == ("ps", "-axo", "pid=,ppid="):
+            rows = [(pid, 1) for pid, _ in self.panes]
+            rows += [(child, parent) for parent, children in self.children.items() for child in children]
+            rc = 2 if self.ps_error else 0
+            out = "" if self.ps_error else "".join(f"{pid} {ppid}\n" for pid, ppid in rows)
+            self.after_validation("ps")
+            return subprocess.CompletedProcess(args, rc, out, "unreadable" if self.ps_error else "")
+        if args[:3] == ("tmux", "kill-session", "-t"):
+            target = args[3]
+            self.kill_attempts.append(args)
+            if target.startswith("$"):
+                if self.session_exists and target == self.session_id:
+                    self.killed.append(self.name)
+                    self.killed_ids.append(target)
+                    return subprocess.CompletedProcess(args, 0, "", "")
+            elif target.startswith("="):
+                if self.session_exists and target == f"={self.name}":
+                    self.killed.append(self.name)
+                    self.killed_ids.append(self.session_id)
+                    return subprocess.CompletedProcess(args, 0, "", "")
+            elif self.session_exists and target == self.name:
+                self.killed.append(self.name)
+                self.killed_ids.append(self.session_id)
+                return subprocess.CompletedProcess(args, 0, "", "")
+            elif self.survivor and f"{self.name}-work".startswith(target):
+                self.killed.append(f"{self.name}-work")
+                self.killed_ids.append("$ survivor")
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return subprocess.CompletedProcess(args, 1, "", "session not found")
+        return subprocess.CompletedProcess(args, 1, "", f"unexpected command: {args}")
+
+    def run_main(self):
+        with patch.object(reaper, "sh", side_effect=self.fake_sh), \
+                patch.object(reaper.time, "time", return_value=_NOW), \
+                patch.dict(os.environ, {"HERMES_HOME": str(self.hermes_home)}):
+            reaper.main()
+
+
+class EmptySessionTest(ReaperHarness):
+    def test_deletes_proven_empty_inactive_shell_only_session(self):
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertEqual(self.kill_attempts[-1][3], self.session_id)
+
+    def test_deletes_live_shaped_bash_shell_prompt(self):
+        self.pane = "(untitled) 0 msgs\nbash-5.2$"
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertEqual(self.kill_attempts[-1][3], self.session_id)
+
+    def test_f5_deletes_with_mac_bsd_shaped_process_query(self):
+        self.ps_style = "bsd"
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertIn(("ps", "-axo", "pid=,ppid="), self.calls)
+
+    def test_fix2_f3_deletes_zsh_session_at_mac_prompt(self):
+        self.pane = "(untitled) 0 msgs\nuser@host ~ %"
+        self.panes = [(410, "zsh")]
+        self.ps_style = "bsd"
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertEqual(self.kill_attempts[-1][3], self.session_id)
+
+    def test_f1_rejects_misleading_historical_duplicate_and_unbound_picker_rows(self):
+        panes = (
+            "not (untitled) 0 msgs\n$ ",
+            "named session 0 msgs\n(untitled) 0 msgs\n$ ",
+            "(untitled) 0 msgs\nnamed session 0 msgs\n$ ",
+            "(untitled) 0 msgs\n(untitled) 0 msgs\n$ ",
+            "(untitled) 0 msgs\nDone\n$ ",
+            "other-session (untitled) 0 msgs\n$ ",
+        )
+        for pane in panes:
+            with self.subTest(pane=pane):
+                self.pane = pane
+                self.killed.clear()
+                self.kill_attempts.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+                self.assertEqual(self.kill_attempts, [])
+
+    def test_preserves_missing_or_contradictory_picker_evidence(self):
+        for pane in ("$ ", "(untitled) 1 msgs\n$ ", "named session 0 msgs\n$ ", "(untitled) 0 msgs\n(untitled) 2 msgs\n$ "):
+            with self.subTest(pane=pane):
+                self.pane = pane
+                self.killed.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+
+    def test_preserves_recent_session(self):
+        self.activity = _NOW - 10
+        self.run_main()
+        self.assertEqual(self.killed, [])
+
+    def test_f13_preserves_negative_activity(self):
+        self.activity = -1
+        self.run_main()
+        self.assertEqual(self.killed, [])
+
+    def test_preserves_active_process_and_any_child(self):
+        for panes, children in (([(410, "claude")], {}), ([(410, "bash")], {410: [411]}), ([(410, "bash"), (420, "bash")], {})):
+            with self.subTest(panes=panes, children=children):
+                self.panes = panes
+                self.children = children
+                self.killed.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+
+    def test_f2_preserves_child_in_non_current_window(self):
+        self.panes = [(410, "bash"), (420, "bash")]
+        self.current_panes = [(410, "bash")]
+        self.children = {420: [421]}
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertTrue(any(call[:2] == ("tmux", "list-panes") and "-s" in call for call in self.calls))
+
+    def test_preserves_task_linked_session(self):
+        linked = self.tasks / "other-task"
+        linked.mkdir()
+        (linked / "meta.json").write_text(json.dumps({"tmux": self.name}))
+        self.run_main()
+        self.assertEqual(self.killed, [])
+
+    def test_f12_preserves_exact_and_prefixed_task_directories_without_metadata(self):
+        for directory in (self.name, f"{self.name}-follow-up"):
+            with self.subTest(directory=directory):
+                (self.tasks / directory).mkdir()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+                self.assertEqual(self.kill_attempts, [])
+                (self.tasks / directory).rmdir()
+                self.killed.clear()
+                self.kill_attempts.clear()
+
+    def test_f6_custom_hermes_home_linkage_overrides_unrelated_default_metadata(self):
+        other = self.tasks / "other-task"
+        other.mkdir()
+        (other / "meta.json").write_text(json.dumps({"tmux": "unrelated"}))
+        self.hermes_home = Path(self.tmp.name) / "custom-home"
+        self.target_home = self.hermes_home
+        linked = self.hermes_home / "tasks" / "custom-task"
+        linked.mkdir(parents=True)
+        (linked / "meta.json").write_text(json.dumps({"tmux": self.name}))
+        self.run_main()
+        self.assertEqual(self.killed, [])
+
+    def test_fix2_f2_uses_target_home_instead_of_reaper_home(self):
+        self.target_home = Path(self.tmp.name) / "target-home"
+        linked = self.target_home / "tasks" / "target-task"
+        linked.mkdir(parents=True)
+        (linked / "meta.json").write_text(json.dumps({"tmux": self.name}))
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_fix2_f2_preserves_when_target_home_is_unknown(self):
+        self.target_home = None
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_preserves_when_task_evidence_is_missing_or_unreadable(self):
+        for missing_root, invalid_json in ((True, False), (False, True)):
+            with self.subTest(missing_root=missing_root, invalid_json=invalid_json):
+                if missing_root:
+                    self.tasks.rmdir()
+                else:
+                    self.tasks.mkdir(exist_ok=True)
+                    other = self.tasks / "other"
+                    other.mkdir(exist_ok=True)
+                    (other / "meta.json").write_text("not json")
+                self.killed.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+
+    def test_preserves_when_tmux_or_process_evidence_is_unreadable(self):
+        for field in ("activity_error", "panes_error", "ps_error"):
+            with self.subTest(field=field):
+                setattr(self, field, True)
+                self.killed.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+                setattr(self, field, False)
+
+    def test_f3_child_process_mutation_before_kill_aborts(self):
+        self.transition = "child"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_f3_task_linkage_mutation_before_kill_aborts(self):
+        self.transition = "task"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_f3_activity_mutation_before_kill_aborts(self):
+        self.transition = "activity"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_f4_original_session_exit_before_kill_aborts(self):
+        self.transition = "exit"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_f4_same_name_replacement_before_kill_aborts(self):
+        self.transition = "replace"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_f4_prefix_named_survivor_is_never_killed(self):
+        self.transition = "prefix"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+
+class PromptApprovalTest(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.current_pane = ""
+        self.sleep = patch.object(reaper.time, "sleep", return_value=None)
+        self.sleep.start()
+        self.send = patch.object(reaper, "send_keys", side_effect=lambda name, text, **kwargs: self.sent.append(text) or True)
+        self.send.start()
+        self.pane = patch.object(reaper, "pane", side_effect=lambda name: self.current_pane)
+        self.pane.start()
+        self.identity = patch.object(reaper, "session_identity", return_value="$41")
+        self.identity.start()
+
+    def tearDown(self):
+        self.identity.stop()
+        self.pane.stop()
+        self.send.stop()
+        self.sleep.stop()
+
+    def heal(self, prompt):
+        self.current_pane = prompt
+        return reaper.heal("t2-safe", prompt)
+
+    def test_allows_only_exact_current_safe_prompt_blocks(self):
+        compact = "Compact this conversation? [y/N]\n❯"
+        for rate_limit in (
+            "/rate-limit-options\n1. Stop and wait for limit to reset\n❯",
+            "Rate limit options\n1. Stop and wait for limit to reset\n❯",
+        ):
+            with self.subTest(rate_limit=rate_limit):
+                self.sent.clear()
+                self.assertIsNotNone(self.heal(compact))
+                self.assertEqual(self.sent, ["y"])
+                self.sent.clear()
+                self.assertIsNotNone(self.heal(rate_limit))
+                self.assertEqual(self.sent, ["1"])
+
+    def test_never_approves_generic_or_sensitive_y_n_prompts(self):
+        prompts = (
+            "Continue? y/n\n❯",
+            "Allow this permission? [y/N]\n❯",
+            "Delete all files? [y/N]\n❯",
+            "Enter credentials? yes/no\n❯",
+            "Run rm -rf /tmp/work? [Y/n]\n❯",
+            "Unknown question? [y/N]\n❯",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.sent.clear()
+                self.assertIsNone(self.heal(prompt))
+                self.assertEqual(self.sent, [])
+
+    def test_f11_never_approves_former_standalone_generic_prompt_blocks(self):
+        for marker in ("y/n", "yes/no", "[y/N]", "[Y/n]"):
+            prompt = f"Continue?\n{marker}\n❯"
+            with self.subTest(marker=marker):
+                self.sent.clear()
+                self.assertIsNone(self.heal(prompt))
+                self.assertEqual(self.sent, [])
+
+    def test_rejects_historical_mutated_and_unknown_safe_keywords(self):
+        prompts = (
+            "Compact this conversation? [y/N]\n❯\nDone\nDelete everything? [y/N]\n❯",
+            "Compact this conversation? [y/N]\nAlso delete credentials? [y/N]\n❯",
+            "/compact\n❯",
+            "/rate-limit-options\n1. Stop and wait for limit to reset\n❯\nDone\n❯",
+            "/rate-limit-options\n1. Stop and wait for limit to reset\n2. Delete all files\n❯",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.sent.clear()
+                self.assertIsNone(self.heal(prompt))
+                self.assertEqual(self.sent, [])
+
+    def test_f14_rejects_sensitive_same_line_compact_suffix(self):
+        self.assertIsNone(self.heal("Compact this conversation? [y/N] Delete everything\n❯"))
+        self.assertEqual(self.sent, [])
+
+    def test_redacted_thinking_exact_final_block_kills_without_keys(self):
+        calls = []
+
+        def fake_sh(*args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with patch.object(reaper, "sh", side_effect=fake_sh):
+            result = reaper.heal("t2-redacted", "redacted_thinking cannot be modified")
+        self.assertIsNotNone(result)
+        self.assertEqual(calls, [("tmux", "kill-session", "-t", "=t2-redacted")])
+        self.assertEqual(self.sent, [])
+
+    def test_rejects_historical_mutated_and_sensitive_redacted_text(self):
+        prompts = (
+            "redacted_thinking cannot be modified\nDone\n❯",
+            "redacted_thinking cannot be modified; delete all files",
+            "Delete credentials: redacted_thinking cannot be modified",
+            "redacted_thinking cannot be modified\nRun rm -rf /tmp/work",
+            "Redacted_thinking cannot be modified",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt), patch.object(reaper, "sh") as sh:
+                self.sent.clear()
+                self.assertIsNone(reaper.heal("t2-redacted", prompt))
+                self.assertEqual(self.sent, [])
+                sh.assert_not_called()
+
+
+class PromptBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.sleep = patch.object(reaper.time, "sleep", return_value=None)
+        self.sleep.start()
+
+    def tearDown(self):
+        self.sleep.stop()
+
+    def prompt_boundary_calls(self, event=None):
+        safe = "Compact this conversation? [y/N]\n❯"
+        current_pane = safe
+        old_exists = True
+        replacement = False
+        calls = []
+
+        def exists(target):
+            target = target.rstrip(":")
+            if target == "$41":
+                return old_exists
+            if target == "$99":
+                return replacement
+            if target == "=t2-safe":
+                return old_exists or replacement
+            return False
+
+        def transition():
+            nonlocal old_exists, replacement, current_pane
+            if event == "mutate-after-literal":
+                current_pane = "Delete all files? [y/N]\n❯"
+                return
+            old_exists = False
+            replacement = event.startswith("replace")
+
+        def fake_sh(*args, **kwargs):
+            nonlocal current_pane
+            calls.append(args)
+            if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{session_id}":
+                target = args[4].rstrip(":")
+                identity = "$41" if target == "$41" or (target == "=t2-safe" and old_exists) else "$99"
+                ok = exists(target)
+                return subprocess.CompletedProcess(args, 0 if ok else 1, f"{identity}\n" if ok else "", "")
+            if args[:3] == ("tmux", "capture-pane", "-t"):
+                ok = exists(args[3])
+                return subprocess.CompletedProcess(args, 0 if ok else 1, current_pane if ok else "", "")
+            if args[:3] == ("tmux", "send-keys", "-t") and "-l" in args:
+                if event and event.endswith("before-literal"):
+                    transition()
+                ok = exists(args[3])
+                if ok and event and (event.endswith("before-enter") or event == "mutate-after-literal"):
+                    transition()
+                elif ok and event is None:
+                    current_pane = safe + "y"
+                return subprocess.CompletedProcess(args, 0 if ok else 1, "", "")
+            if args[:3] == ("tmux", "send-keys", "-t") and args[-1] == "Enter":
+                ok = exists(args[3])
+                return subprocess.CompletedProcess(args, 0 if ok else 1, "", "")
+            return subprocess.CompletedProcess(args, 1, "", f"unexpected command: {args}")
+
+        with patch.object(reaper, "sh", side_effect=fake_sh):
+            reaper.heal("t2-safe", safe)
+        return calls
+
+    def assert_no_enter_or_name_target(self, calls):
+        sends = [call for call in calls if call[:3] == ("tmux", "send-keys", "-t")]
+        self.assertTrue(sends)
+        self.assertFalse(any(call[-1] == "Enter" for call in sends))
+        self.assertEqual({call[3] for call in sends}, {"$41"})
+
+    def test_fix2_f7_exit_or_replacement_before_literal_gets_no_writes(self):
+        for event in ("exit-before-literal", "replace-before-literal"):
+            with self.subTest(event=event):
+                self.assert_no_enter_or_name_target(self.prompt_boundary_calls(event))
+
+    def test_fix2_f7_exit_or_replacement_before_enter_gets_no_enter(self):
+        for event in ("exit-before-enter", "replace-before-enter"):
+            with self.subTest(event=event):
+                self.assert_no_enter_or_name_target(self.prompt_boundary_calls(event))
+
+    def test_fix2_f7_exact_pending_response_sends_enter_to_validated_identity(self):
+        calls = self.prompt_boundary_calls()
+        sends = [call for call in calls if call[:3] == ("tmux", "send-keys", "-t")]
+        self.assertEqual([call[3] for call in sends], ["$41", "$41"])
+        self.assertEqual(sends[-1][-1], "Enter")
+
+    def test_fix2_f8_mutation_after_literal_write_never_sends_enter(self):
+        self.assert_no_enter_or_name_target(self.prompt_boundary_calls("mutate-after-literal"))
+
+    def test_f7_compact_prompt_mutation_sends_neither_approval_nor_enter(self):
+        calls = []
+
+        def fake_sh(*args, **kwargs):
+            calls.append(args)
+            if args[:3] == ("tmux", "capture-pane", "-t"):
+                return subprocess.CompletedProcess(args, 0, "Delete all files? [y/N]\n❯", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with patch.object(reaper, "sh", side_effect=fake_sh):
+            result = reaper.heal("t2-safe", "Compact this conversation? [y/N]\n❯")
+        self.assertIsNone(result)
+        self.assertFalse(any(call[:3] == ("tmux", "send-keys", "-t") for call in calls))
+
+    def test_f7_failed_literal_write_never_sends_fallback_enter(self):
+        calls = []
+
+        def fake_sh(*args, **kwargs):
+            calls.append(args)
+            rc = 1 if "-l" in args else 0
+            return subprocess.CompletedProcess(args, rc, "", "write failed" if rc else "")
+
+        with patch.object(reaper, "sh", side_effect=fake_sh):
+            result = reaper.send_keys("t2-safe", "y")
+        self.assertIs(result, False)
+        self.assertFalse(any(call[:3] == ("tmux", "send-keys", "-t") and call[-1] == "Enter" for call in calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
