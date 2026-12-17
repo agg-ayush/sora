@@ -121,6 +121,15 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
         return result
 
+    def copy_default_db(self, target_db):
+        source = sqlite3.connect(self.hermes_home / "kanban.db")
+        target = sqlite3.connect(target_db)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+
     def create_task(self, done=False, board="default"):
         result = self.kanban("create", "synthetic orphan reaper integration", "--json", board=board)
         task_id = json.loads(result.stdout)["id"]
@@ -128,6 +137,7 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
             self.kanban("complete", task_id, "--force", "--result", "synthetic completion", board=board)
         shown = json.loads(self.kanban("show", task_id, "--json", board=board).stdout)
         self.assertEqual(shown["task"]["status"], "done" if done else "ready")
+        self.copy_default_db(self.env["HERMES_KANBAN_DB"])
         return task_id
 
     def duplicate_task(self, task_id, board):
@@ -288,6 +298,38 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
             name = self.start_session(task_id, metadata=False, tmux_home=False)
             self.run_reaper()
             self.assert_session_preserved(name)
+
+    def test_fix3_f1_target_kanban_db_pin_overrides_done_hermes_home(self):
+        task_id = self.create_task()
+        target_db = self.root / "target-kanban" / "kanban.db"
+        target_db.parent.mkdir()
+        self.copy_default_db(target_db)
+        self.kanban("complete", task_id, "--force", "--result", "synthetic completion")
+
+        target_env = dict(
+            self.env,
+            HERMES_KANBAN_DB=str(target_db),
+            HERMES_KANBAN_TASK=task_id,
+        )
+        shown = subprocess.run(
+            [_HERMES_RUNTIME, "kanban", "--board", "default", "show", task_id, "--json"],
+            env=target_env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        self.assertEqual(shown.returncode, 0, (shown.stdout, shown.stderr))
+        self.assertEqual(json.loads(shown.stdout)["task"]["status"], "ready")
+
+        original_db = self.env["HERMES_KANBAN_DB"]
+        try:
+            self.env["HERMES_KANBAN_DB"] = str(target_db)
+            name = self.start_session(task_id)
+        finally:
+            self.env["HERMES_KANBAN_DB"] = original_db
+        self.run_reaper()
+        self.assert_session_preserved(name)
 
 
 if __name__ == "__main__":

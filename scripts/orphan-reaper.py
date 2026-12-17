@@ -6,6 +6,7 @@ Designed for a `no_agent` cron: prints only when it acts.
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -180,7 +181,7 @@ def tasks_dir(identity):
     return configured_tasks_dir(identity)[1]
 
 
-def process_home(identity):
+def process_path_evidence(identity):
     r = sh("tmux", "display-message", "-p", "-t", pane_target(identity), "#{pane_pid}")
     try:
         if r.returncode != 0 or len(r.stdout.splitlines()) != 1:
@@ -191,22 +192,31 @@ def process_home(identity):
         entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\x00")
     except (OSError, ValueError):
         return None
-    hermes_homes = [
-        entry[len(b"HERMES_HOME="):] for entry in entries if entry.startswith(b"HERMES_HOME=")
-    ]
-    homes = [entry[len(b"HOME="):] for entry in entries if entry.startswith(b"HOME=")]
-    if len(hermes_homes) > 1 or len(homes) > 1:
-        return None
-    try:
-        if hermes_homes:
-            path = Path(hermes_homes[0].decode("utf-8"))
-            return path if path.is_absolute() else None
-        if len(homes) != 1:
+
+    values = {}
+    for key in ("HERMES_HOME", "HOME", "HERMES_KANBAN_HOME", "HERMES_KANBAN_DB"):
+        prefix = f"{key}=".encode()
+        matches = [entry[len(prefix):] for entry in entries if entry.startswith(prefix)]
+        if len(matches) > 1:
             return None
-        path = Path(homes[0].decode("utf-8"))
-    except UnicodeDecodeError:
-        return None
-    return path / ".hermes" if path.is_absolute() else None
+        if not matches:
+            continue
+        try:
+            value = matches[0].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        if not Path(value).is_absolute():
+            return None
+        values[key] = value
+
+    if "HERMES_HOME" in values:
+        home = Path(values["HERMES_HOME"])
+    elif "HOME" in values:
+        home = Path(values["HOME"]) / ".hermes"
+    else:
+        home = None
+    pins = {key: values[key] for key in ("HERMES_KANBAN_HOME", "HERMES_KANBAN_DB") if key in values}
+    return home, pins
 
 
 def task_linked(name, identity):
@@ -338,13 +348,40 @@ def unique_done_task(task_id, env):
     return len(matches) == 1 and matches[0].get("status") == "done"
 
 
+def genuinely_missing(path):
+    if not path.is_absolute():
+        return False
+    current = Path(path.anchor)
+    parts = path.parts[1:]
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if index < len(parts) - 1:
+            try:
+                if stat.S_ISLNK(info.st_mode):
+                    info = current.stat()
+            except OSError:
+                return False
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+    return False
+
+
 def completed_session(name, p, identity):
     match = re.fullmatch(r"t2-(t_[0-9a-f]{8})", name)
     if match is None or PICKER_LIKE_RE.search(p):
         return False
     configured, tasks = configured_tasks_dir(identity)
+    path_evidence = process_path_evidence(identity)
+    if path_evidence is None:
+        return False
+    home, target_kanban_pins = path_evidence
     if not configured:
-        home = process_home(identity)
         if home is None:
             return False
         tasks = home / "tasks"
@@ -354,11 +391,15 @@ def completed_session(name, p, identity):
     task_id = match.group(1)
     env = {key: value for key, value in os.environ.items() if key not in KANBAN_PATH_ENV_VARS}
     env["HERMES_HOME"] = str(tasks.parent)
+    env.update(target_kanban_pins)
+    if "HERMES_KANBAN_DB" in target_kanban_pins:
+        # Explicit board lookups honor the DB pin only in the target worker context.
+        env["HERMES_KANBAN_TASK"] = task_id
     metadata_path = tasks / name / "meta.json"
     try:
         metadata_path.lstat()
     except FileNotFoundError:
-        if configured or not unique_done_task(task_id, env):
+        if configured or not genuinely_missing(metadata_path) or not unique_done_task(task_id, env):
             return False
         return inactive(identity) and shell_only(identity)
     except OSError:
