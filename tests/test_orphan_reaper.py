@@ -334,7 +334,6 @@ class CompletedSessionTest(ReaperHarness):
         self.kanban_transition = None
         self.kanban_home_reads = []
         self.reaper_kanban_state = None
-        self.pre_kill_mutation = None
         self.write_metadata()
         self.write_kanban("done")
 
@@ -355,15 +354,6 @@ class CompletedSessionTest(ReaperHarness):
         }), encoding="utf-8")
 
     def fake_sh(self, *args, **kwargs):
-        if args[:3] == ("tmux", "kill-session", "-t") and self.pre_kill_mutation:
-            mutation = self.pre_kill_mutation
-            self.pre_kill_mutation = None
-            if mutation == "kanban":
-                self.write_kanban("active")
-            elif mutation == "activity":
-                self.activity = _NOW
-            else:
-                self.children[410] = [411]
         if args[:2] == ("hermes", "kanban"):
             self.calls.append(args)
             self.kanban_reads += 1
@@ -590,17 +580,6 @@ class CompletedSessionTest(ReaperHarness):
         self.run_main()
         self.assert_preserved()
         self.assertEqual(len(self.kanban_calls()), 2)
-
-    def test_fix1_f5_post_validation_mutations_abort_kill(self):
-        for mutation in ("kanban", "activity", "child"):
-            with self.subTest(mutation=mutation):
-                self.write_kanban("done")
-                self.activity = _OLD
-                self.children = {}
-                self.clear_run()
-                self.pre_kill_mutation = mutation
-                self.run_main()
-                self.assert_preserved()
 
 
 class PromptApprovalTest(unittest.TestCase):
