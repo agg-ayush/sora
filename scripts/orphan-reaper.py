@@ -154,16 +154,46 @@ def empty_picker_evidence(p):
     )
 
 
-def tasks_dir(identity):
+def configured_tasks_dir(identity):
     r = sh("tmux", "show-environment", "-t", identity, "HERMES_HOME")
+    if r.returncode != 0:
+        if "unknown variable" in r.stderr.lower():
+            return False, None
+        return True, None
     lines = r.stdout.splitlines()
-    if r.returncode != 0 or len(lines) != 1 or not lines[0].startswith("HERMES_HOME="):
-        return None
+    if len(lines) != 1 or not lines[0].startswith("HERMES_HOME="):
+        return True, None
     home = lines[0][len("HERMES_HOME="):].strip()
     if not home or "\x00" in home:
-        return None
+        return True, None
     path = Path(home).expanduser()
-    return path / "tasks" if path.is_absolute() else None
+    return True, path / "tasks" if path.is_absolute() else None
+
+
+def tasks_dir(identity):
+    return configured_tasks_dir(identity)[1]
+
+
+def process_home(identity):
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(identity), "#{pane_pid}")
+    try:
+        if r.returncode != 0 or len(r.stdout.splitlines()) != 1:
+            return None
+        pid = int(r.stdout.strip())
+        if pid <= 0:
+            return None
+        entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\x00")
+    except (OSError, ValueError):
+        return None
+    homes = [entry[len(b"HOME="):] for entry in entries if entry.startswith(b"HOME=")]
+    if len(homes) != 1:
+        return None
+    try:
+        home = homes[0].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    path = Path(home)
+    return path if path.is_absolute() else None
 
 
 def task_linked(name, identity):
@@ -252,23 +282,77 @@ def empty_session(name, p, identity):
     return inactive(identity) and shell_only(identity)
 
 
+def read_kanban_task(board, task_id, env):
+    r = sh("hermes", "kanban", "--board", board, "show", task_id, "--json", env=env)
+    if r.returncode != 0:
+        if r.stderr.strip() == f"no such task: {task_id}":
+            return True, None
+        return False, None
+    try:
+        payload = json.loads(r.stdout, object_pairs_hook=unique_json_object)
+    except ValueError:
+        return False, None
+    task = payload.get("task") if isinstance(payload, dict) else None
+    if not isinstance(task, dict) or task.get("id") != task_id:
+        return False, None
+    return True, task
+
+
+def unique_done_task(task_id, env):
+    r = sh("hermes", "kanban", "boards", "list", "--json", env=env)
+    if r.returncode != 0:
+        return False
+    try:
+        payload = json.loads(r.stdout, object_pairs_hook=unique_json_object)
+    except ValueError:
+        return False
+    if not isinstance(payload, list):
+        return False
+    boards = []
+    for entry in payload:
+        board = entry.get("slug") if isinstance(entry, dict) else None
+        if not isinstance(board, str) or not board.strip() or board in boards:
+            return False
+        boards.append(board)
+
+    matches = []
+    for board in boards:
+        readable, task = read_kanban_task(board, task_id, env)
+        if not readable:
+            return False
+        if task is not None:
+            matches.append(task)
+    return len(matches) == 1 and matches[0].get("status") == "done"
+
+
 def completed_session(name, p, identity):
     match = re.fullmatch(r"t2-(t_[0-9a-f]{8})", name)
     if match is None or PICKER_LIKE_RE.search(p):
         return False
-    tasks = tasks_dir(identity)
+    configured, tasks = configured_tasks_dir(identity)
+    if not configured:
+        home = process_home(identity)
+        if home is None:
+            return False
+        tasks = home / ".hermes" / "tasks"
     if tasks is None:
         return False
+
+    task_id = match.group(1)
+    env = dict(os.environ, HERMES_HOME=str(tasks.parent))
     try:
         metadata = json.loads(
             (tasks / name / "meta.json").read_text(encoding="utf-8"),
             object_pairs_hook=unique_json_object,
         )
+    except FileNotFoundError:
+        if configured or not unique_done_task(task_id, env):
+            return False
+        return inactive(identity) and shell_only(identity)
     except (OSError, ValueError):
         return False
     if not isinstance(metadata, dict):
         return False
-    task_id = match.group(1)
     board = metadata.get("kanban_board")
     if (
         metadata.get("task_id") != name
@@ -278,16 +362,8 @@ def completed_session(name, p, identity):
     ):
         return False
 
-    env = dict(os.environ, HERMES_HOME=str(tasks.parent))
-    r = sh("hermes", "kanban", "--board", board, "show", task_id, "--json", env=env)
-    if r.returncode != 0:
-        return False
-    try:
-        payload = json.loads(r.stdout, object_pairs_hook=unique_json_object)
-    except ValueError:
-        return False
-    task = payload.get("task") if isinstance(payload, dict) else None
-    if not isinstance(task, dict) or task.get("id") != task_id or task.get("status") != "done":
+    readable, task = read_kanban_task(board, task_id, env)
+    if not readable or task is None or task.get("status") != "done":
         return False
     return inactive(identity) and shell_only(identity)
 

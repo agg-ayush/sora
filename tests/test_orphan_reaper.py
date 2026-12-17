@@ -582,6 +582,150 @@ class CompletedSessionTest(ReaperHarness):
         self.assertEqual(len(self.kanban_calls()), 2)
 
 
+class StandardT2SessionTest(ReaperHarness):
+    def setUp(self):
+        super().setUp()
+        self.name = "t2-t_ab12cd34"
+        self.task_id = "t_ab12cd34"
+        self.pane = "Implementation complete\n$ "
+        self.target_home = None
+        self.kanban_reads = 0
+        self.kanban_home_reads = []
+        self.process_home = Path(self.tmp.name) / "process-home"
+        self.default_hermes = self.process_home / ".hermes"
+        self.default_tasks = self.default_hermes / "tasks"
+        (self.default_tasks / self.name).mkdir(parents=True)
+        self.boards = {}
+        self.boards_error = False
+        self.boards_raw = None
+        self.board_errors = set()
+        self.set_board("default", "done")
+
+    def clear_run(self):
+        self.killed.clear()
+        self.killed_ids.clear()
+        self.kill_attempts.clear()
+        self.calls.clear()
+        self.kanban_reads = 0
+        self.kanban_home_reads.clear()
+
+    def assert_preserved(self):
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def kanban_calls(self):
+        return [call for call in self.calls if call[:2] == ("hermes", "kanban")]
+
+    def set_board(self, board, status, task_id=None):
+        self.boards[board] = {
+            "task": {"id": task_id or self.task_id, "status": status},
+        }
+
+    def write_default_metadata(self, **overrides):
+        metadata = {
+            "task_id": self.name,
+            "kanban_task_id": self.task_id,
+            "kanban_board": "default",
+        }
+        metadata.update(overrides)
+        (self.default_tasks / self.name / "meta.json").write_text(
+            json.dumps(metadata), encoding="utf-8"
+        )
+
+    def fake_sh(self, *args, **kwargs):
+        if args[:2] == ("hermes", "kanban"):
+            self.calls.append(args)
+            self.kanban_reads += 1
+            home = (kwargs.get("env") or os.environ).get("HERMES_HOME")
+            self.kanban_home_reads.append(home)
+            if args[2:4] == ("boards", "list"):
+                if self.boards_error:
+                    return subprocess.CompletedProcess(args, 1, "", "unreadable boards")
+                out = self.boards_raw if self.boards_raw is not None else json.dumps([
+                    {"slug": board} for board in self.boards
+                ])
+                return subprocess.CompletedProcess(args, 0, out, "")
+            if len(args) >= 6 and args[2] == "--board":
+                board = args[3]
+                if board in self.board_errors:
+                    return subprocess.CompletedProcess(args, 1, "", "unreadable task")
+                state = self.boards.get(board)
+                if state is None:
+                    return subprocess.CompletedProcess(args, 1, "", f"no such task: {self.task_id}")
+                out = state if isinstance(state, str) else json.dumps(state)
+                return subprocess.CompletedProcess(args, 0, out, "")
+            return subprocess.CompletedProcess(args, 1, "", "unexpected kanban command")
+        return super().fake_sh(*args, **kwargs)
+
+    def run_main(self):
+        with patch.object(reaper, "process_home", return_value=self.process_home, create=True):
+            super().run_main()
+
+    def test_fix1_f7_unique_done_task_without_tmux_home_or_metadata_is_reaped(self):
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertEqual(self.kanban_home_reads, [str(self.default_hermes)] * 4)
+
+    def test_fix1_f7_preserves_no_match(self):
+        self.boards["default"] = None
+        self.run_main()
+        self.assert_preserved()
+
+    def test_fix1_f7_preserves_multiple_matches_and_reads_every_board(self):
+        self.set_board("alpha", "done")
+        self.set_board("beta", "active")
+        self.run_main()
+        self.assert_preserved()
+        shows = [call for call in self.kanban_calls() if len(call) > 2 and call[2] == "--board"]
+        self.assertEqual({call[3] for call in shows}, {"default", "alpha", "beta"})
+
+    def test_fix1_f7_preserves_mismatched_task_id(self):
+        self.set_board("default", "done", task_id="t_deadbeef")
+        self.run_main()
+        self.assert_preserved()
+
+    def test_fix1_f7_preserves_non_done_unique_match(self):
+        for status in ("active", "blocked", "review", "ready"):
+            with self.subTest(status=status):
+                self.set_board("default", status)
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+
+    def test_fix1_f7_preserves_unreadable_board_or_task_state(self):
+        for failure in ("boards-error", "boards-json", "boards-shape", "show-error", "show-json"):
+            with self.subTest(failure=failure):
+                self.boards_error = failure == "boards-error"
+                self.boards_raw = "{" if failure == "boards-json" else ("{}" if failure == "boards-shape" else None)
+                self.board_errors = {"default"} if failure == "show-error" else set()
+                self.boards["default"] = "{" if failure == "show-json" else self.boards["default"]
+                self.clear_run()
+                self.run_main()
+                self.assert_preserved()
+                self.boards_error = False
+                self.boards_raw = None
+                self.board_errors = set()
+                self.set_board("default", "done")
+
+    def test_fix1_f7_default_metadata_is_used_without_board_search(self):
+        self.write_default_metadata()
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertFalse(any(call[2:4] == ("boards", "list") for call in self.kanban_calls()))
+
+    def test_fix1_f7_invalid_default_metadata_is_not_replaced_by_board_search(self):
+        self.write_default_metadata(kanban_task_id="t_deadbeef")
+        self.run_main()
+        self.assert_preserved()
+        self.assertEqual(self.kanban_calls(), [])
+
+    def test_fix1_f7_unreadable_process_home_preserves_session(self):
+        self.process_home = None
+        self.run_main()
+        self.assert_preserved()
+        self.assertEqual(self.kanban_calls(), [])
+
+
 class PromptApprovalTest(unittest.TestCase):
     def setUp(self):
         self.sent = []

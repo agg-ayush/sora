@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,10 +34,12 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="sora-reaper-integration-")
         cls.root = Path(cls._tmp.name)
         cls.home = cls.root / "home"
-        cls.hermes_home = cls.root / "hermes"
+        cls.hermes_home = cls.home / ".hermes"
+        cls.reaper_home = cls.root / "reaper-hermes"
         cls.socket = cls.root / "tmux.sock"
         cls.home.mkdir()
         cls.hermes_home.mkdir()
+        cls.reaper_home.mkdir()
         cls.env = os.environ.copy()
         for key in (
             "TMUX",
@@ -106,9 +109,9 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
         return result
 
-    def kanban(self, *args):
+    def kanban(self, *args, board="default"):
         result = subprocess.run(
-            [_HERMES_RUNTIME, "kanban", "--board", "default", *args],
+            [_HERMES_RUNTIME, "kanban", "--board", board, *args],
             env=self.env,
             capture_output=True,
             text=True,
@@ -118,14 +121,27 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
         return result
 
-    def create_task(self, done=False):
-        result = self.kanban("create", "synthetic orphan reaper integration", "--json")
+    def create_task(self, done=False, board="default"):
+        result = self.kanban("create", "synthetic orphan reaper integration", "--json", board=board)
         task_id = json.loads(result.stdout)["id"]
         if done:
-            self.kanban("complete", task_id, "--force", "--result", "synthetic completion")
-        shown = json.loads(self.kanban("show", task_id, "--json").stdout)
+            self.kanban("complete", task_id, "--force", "--result", "synthetic completion", board=board)
+        shown = json.loads(self.kanban("show", task_id, "--json", board=board).stdout)
         self.assertEqual(shown["task"]["status"], "done" if done else "ready")
         return task_id
+
+    def duplicate_task(self, task_id, board):
+        source = self.hermes_home / "kanban.db"
+        target = self.hermes_home / "kanban" / "boards" / board / "kanban.db"
+        connection = sqlite3.connect(target)
+        try:
+            connection.execute("ATTACH DATABASE ? AS source", (str(source),))
+            connection.execute("INSERT INTO tasks SELECT * FROM source.tasks WHERE id = ?", (task_id,))
+            connection.commit()
+        finally:
+            connection.close()
+        shown = json.loads(self.kanban("show", task_id, "--json", board=board).stdout)
+        self.assertEqual(shown["task"]["status"], "done")
 
     def send(self, name, text):
         self.tmux("send-keys", "-t", f"={name}:", "-l", text)
@@ -140,21 +156,25 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"marker {marker!r} not visible in synthetic session {name}")
 
-    def start_session(self, task_id, picker=False, child=False):
+    def start_session(self, task_id, picker=False, child=False, metadata=True, tmux_home=True):
         name = f"t2-{task_id}"
         task_dir = self.hermes_home / "tasks" / name
         task_dir.mkdir(parents=True)
-        (task_dir / "meta.json").write_text(json.dumps({
-            "task_id": name,
-            "kanban_task_id": task_id,
-            "kanban_board": "default",
-        }), encoding="utf-8")
+        if metadata:
+            (task_dir / "meta.json").write_text(json.dumps({
+                "task_id": name,
+                "kanban_task_id": task_id,
+                "kanban_board": "default",
+            }), encoding="utf-8")
         self.tmux(
             "new-session", "-d", "-s", name, "-x", "120", "-y", "40",
             "/bin/bash --noprofile --norc -i",
         )
         self.sessions.append(name)
-        self.tmux("set-environment", "-t", f"={name}", "HERMES_HOME", str(self.hermes_home))
+        if tmux_home:
+            self.tmux("set-environment", "-t", f"={name}", "HERMES_HOME", str(self.hermes_home))
+        else:
+            self.tmux("set-environment", "-u", "-t", f"={name}", "HERMES_HOME")
         if picker:
             self.send(name, "printf '(untitled) 0 msgs\\n(untitled) 0 msgs\\n'")
             self.wait_for_output(name, "(untitled) 0 msgs")
@@ -182,7 +202,8 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
         return name
 
     def run_reaper(self):
-        with patch.dict(os.environ, self.env, clear=True), \
+        env = dict(self.env, HERMES_HOME=str(self.reaper_home))
+        with patch.dict(os.environ, env, clear=True), \
                 patch.object(reaper.time, "time", return_value=time.time() + 3600):
             reaper.main()
 
@@ -220,7 +241,7 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
         activity = self.tmux(
             "display-message", "-p", "-t", f"={name}:", "#{session_activity}"
         ).stdout
-        home = self.tmux("show-environment", "-t", f"={name}", "HERMES_HOME").stdout
+        home = self.tmux("show-environment", "-t", f"={name}", "HERMES_HOME", check=False).stdout
         processes = subprocess.run(
             ["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=False
         ).stdout
@@ -249,6 +270,22 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
 
         with self.subTest(state="missing-kanban-task"):
             name = self.start_session("t_ffffffff")
+            self.run_reaper()
+            self.assert_session_preserved(name)
+
+    def test_standard_t2_without_tmux_home_or_metadata(self):
+        with self.subTest(state="unique-done"):
+            name = self.start_session(
+                self.create_task(done=True), metadata=False, tmux_home=False
+            )
+            self.run_reaper()
+            self.wait_for_session_exit(name)
+
+        with self.subTest(state="ambiguous-boards"):
+            self.kanban("boards", "create", "alpha")
+            task_id = self.create_task(done=True)
+            self.duplicate_task(task_id, "alpha")
+            name = self.start_session(task_id, metadata=False, tmux_home=False)
             self.run_reaper()
             self.assert_session_preserved(name)
 
