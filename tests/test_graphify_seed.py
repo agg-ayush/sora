@@ -1,4 +1,4 @@
-"""Worktree .graphify seeding: a copy, never a link into the main repo."""
+"""Worktree graphify-out and legacy .graphify seeding: copies, never links into main."""
 
 import importlib.util
 import sys
@@ -23,8 +23,8 @@ class SeedGraphifyTest(unittest.TestCase):
         self.main.mkdir()
         self.wt.mkdir()
 
-    def fill_main(self):
-        g = self.main / ".graphify"
+    def fill_main(self, dir_name=".graphify"):
+        g = self.main / dir_name
         (g / "cache").mkdir(parents=True)
         (g / "graph.json").write_text("main-graph")
         (g / "cache" / "a.bin").write_text("a")
@@ -46,6 +46,28 @@ class SeedGraphifyTest(unittest.TestCase):
         (wt_g / "new.json").write_text("x")
         self.assertEqual((main_g / "graph.json").read_text(), "main-graph")
         self.assertFalse((main_g / "new.json").exists())
+
+    def test_graphify_out_copy_is_independent_and_drops_state_files(self):
+        main_g = self.fill_main("graphify-out")
+        co._seed_graphify(self.main, self.wt)
+        wt_g = self.wt / "graphify-out"
+        self.assertTrue(wt_g.is_dir() and not wt_g.is_symlink())
+        self.assertEqual((wt_g / "graph.json").read_text(), "main-graph")
+        self.assertEqual((wt_g / "cache" / "a.bin").read_text(), "a")
+        for name in ("branch.json", "worktree.json", "needs_update"):
+            self.assertFalse((wt_g / name).exists(), name)
+            self.assertTrue((main_g / name).exists(), name)
+        (wt_g / "graph.json").write_text("changed")
+        self.assertEqual((main_g / "graph.json").read_text(), "main-graph")
+
+    def test_graphify_out_symlink_is_replaced_by_a_copy(self):
+        main_g = self.fill_main("graphify-out")
+        (self.wt / "graphify-out").symlink_to(main_g)
+        co._seed_graphify(self.main, self.wt)
+        wt_g = self.wt / "graphify-out"
+        self.assertFalse(wt_g.is_symlink())
+        (wt_g / "graph.json").write_text("changed")
+        self.assertEqual((main_g / "graph.json").read_text(), "main-graph")
 
     def test_no_main_graph_creates_nothing(self):
         co._seed_graphify(self.main, self.wt)
