@@ -849,20 +849,22 @@ def _start(args: dict) -> dict:
 
 
 def _seed_graphify(main_repo: Path, worktree: Path) -> None:
-    """Give a new worktree its own copy of the main repo's graph so --update never writes to main.
+    """Give a new worktree its own graph copies so --update never writes to main.
 
-    Copies only when main has a non-empty .graphify and the worktree has none; a legacy
-    symlink is dropped first. Never creates .graphify in the main repo. Fail-open.
+    Copies non-empty graphify-out and legacy .graphify directories when the worktree
+    has none; legacy symlinks are dropped first. Never creates graph state in the
+    main repo. Fail-open.
     """
     try:
-        src, dst = main_repo / ".graphify", worktree / ".graphify"
-        if dst.is_symlink():
-            dst.unlink()
-        if dst.exists() or not src.is_dir() or not any(src.iterdir()):
-            return
-        shutil.copytree(src, dst, symlinks=False)
-        for name in ("branch.json", "worktree.json", "needs_update"):
-            (dst / name).unlink(missing_ok=True)
+        for dir_name in ("graphify-out", ".graphify"):
+            src, dst = main_repo / dir_name, worktree / dir_name
+            if dst.is_symlink():
+                dst.unlink()
+            if dst.exists() or not src.is_dir() or not any(src.iterdir()):
+                continue
+            shutil.copytree(src, dst, symlinks=False)
+            for name in ("branch.json", "worktree.json", "needs_update"):
+                (dst / name).unlink(missing_ok=True)
     except OSError:
         pass
 
