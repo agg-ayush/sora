@@ -37,12 +37,12 @@ What `devbox/setup-hermes.sh` sets up:
 
 | `model_provider` | Route | Config | Credential |
 |---|---|---|---|
-| omitted | Fireworks only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
-| `auto` | Probe direct Claude first; on failure with no model pinned, fall back once to Fireworks | normal `~/.claude`, then isolated Fireworks | existing Claude Code login, then `FIREWORKS_API_KEY` |
-| `anthropic` | Direct Claude only; never falls back | normal `~/.claude` (`CLAUDE_CONFIG_DIR` unset) | existing Claude Code login |
-| `fireworks` | Kimi K3.1 Pro only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
+| omitted | Direct Claude subscription only; never falls back | normal `~/.claude` (`CLAUDE_CONFIG_DIR` unset) | existing Claude Code login |
+| `anthropic` | Direct Claude subscription only; never falls back | normal `~/.claude` (`CLAUDE_CONFIG_DIR` unset) | existing Claude Code login |
+| `auto` | Explicit opt-in: probe direct Claude first; on failure with no model pinned, fall back once to Fireworks | normal `~/.claude`, then isolated Fireworks | existing Claude Code login, then `FIREWORKS_API_KEY` |
+| `fireworks` | Explicit opt-in: Kimi K3.1 Pro only; never falls back | `~/.hermes/claude-code-fireworks` | `FIREWORKS_API_KEY` |
 
-The probe uses a separate trivial `PONG` request, never the task prompt. A failure after the real session launch does not switch providers.
+The default and explicit `anthropic` routes never use Fireworks implicitly. The probe uses a separate trivial `PONG` request, never the task prompt. A failure after the real session launch does not switch providers.
 
 ## Devin ACP orchestration
 
