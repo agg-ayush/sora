@@ -7,6 +7,7 @@
   ],
   "channel": "ssh:devbox:telegram",
   "notify": true,
+  "repo": "__REPO_DIR__",
   "ignore_platforms": [
     "telegram",
     "whatsapp"
