@@ -543,7 +543,10 @@ class HostProfileStepTest(_SandboxCase):
         r = self.run_step(sb, wsl=False)
         self.assertOk(r)
         self.assertIn("host profile: sora", r.stdout)
-        self.assertEqual(self.installed_watchdog(sb).read_bytes(), (_ROOT / "hosts" / "sora" / "watchdog.json").read_bytes())
+        installed = json.loads(self.installed_watchdog(sb).read_text())
+        expected = json.loads((_ROOT / "hosts" / "sora" / "watchdog.json").read_text())
+        expected["repo"] = str(_ROOT)
+        self.assertEqual(installed, expected)
         self.assertIn("hermes gateway install --if-missing", sb.calls_text())
 
     def test_seeded_legacy_cron_is_removed_and_unrelated_job_kept(self):
@@ -635,8 +638,11 @@ class MacHostProfileStepTest(_SandboxCase):
         self.assertIn("host step done", r.stdout)
         mac = _ROOT / "hosts" / "mac"
         wd = sb.home / ".hermes" / "scripts" / "watchdog.json"
-        self.assertEqual(wd.read_bytes(), (mac / "watchdog.json").read_bytes())
-        for script in (mac / "scripts").iterdir():
+        installed = json.loads(wd.read_text())
+        expected = json.loads((mac / "watchdog.json").read_text())
+        expected["repo"] = str(_ROOT)
+        self.assertEqual(installed, expected)
+        for script in (mac / "scripts").glob("*"):
             self.assertTrue((sb.home / ".hermes" / "scripts" / script.name).is_file(), script.name)
         agents = sb.home / "Library" / "LaunchAgents"
         plists = list((mac / "launchd").glob("*.plist"))
