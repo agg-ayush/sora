@@ -1,4 +1,4 @@
-"""Focused Claude Code Fireworks and generic Codex route tests."""
+"""Focused Claude Code provider routing and generic Codex route tests."""
 
 import importlib.util
 import json
@@ -23,7 +23,7 @@ sys.modules["claude_orchestrate"] = claude_orchestrate
 _spec.loader.exec_module(claude_orchestrate)
 
 class ClaudeRouteGuardTest(unittest.TestCase):
-    """Claude defaults to isolated Fireworks routing; Codex uses its direct CLI environment."""
+    """Claude defaults to direct Anthropic routing; Fireworks requires explicit opt-in."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -155,15 +155,28 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         self.assertTrue(res.get("ok"), res)
         self.assertEqual(len(self._launch_cmds()), 1)
 
-    def test_default_provider_is_fireworks_kimi_k3p1(self):
-        res = self._start()
+    def test_default_provider_is_anthropic_without_fireworks_key(self):
+        res = self._start(env={"FIREWORKS_API_KEY": ""})
         self.assertTrue(res.get("ok"), res)
+        self.assertEqual(len(self._launch_cmds()), 1)
         cmd = self._launch_cmds()[0][-1]
-        self.assertIn(f"ANTHROPIC_BASE_URL={claude_orchestrate.FIREWORKS_BASE_URL}", cmd)
-        self.assertIn(f"ANTHROPIC_MODEL={claude_orchestrate.FIREWORKS_MODEL}", cmd)
-        self.assertNotIn("truefoundry.cloud", cmd)
+        self.assertNotIn("export CLAUDE_CONFIG_DIR=", cmd)
+        self.assertNotIn(f"ANTHROPIC_BASE_URL={claude_orchestrate.FIREWORKS_BASE_URL}", cmd)
+        self.assertNotIn(f"ANTHROPIC_MODEL={claude_orchestrate.FIREWORKS_MODEL}", cmd)
         meta = json.loads((self.artifact_dir / "meta.json").read_text())
-        self.assertEqual(meta["model_provider"], "fireworks")
+        self.assertEqual(meta["model_provider"], "anthropic")
+        self.assertIsNone(meta["requested_model_provider"])
+        self.assertFalse(meta["route_fallback"])
+        self.assertFalse((self.artifact_dir / "claude-code-fireworks").exists())
+
+    def test_default_direct_failure_never_falls_back_to_fireworks(self):
+        self.direct_probe_error = True
+        res = self._start()
+        self.assertFalse(res.get("ok"), res)
+        self.assertIn("direct", res.get("error", "").lower())
+        self.assertEqual(self._launch_cmds(), [])
+        self.assertFalse((self.artifact_dir / "meta.json").exists())
+        self.assertFalse((self.artifact_dir / "claude-code-fireworks").exists())
 
     def test_anthropic_route_uses_normal_login_without_fireworks_key(self):
         res = self._start(model_provider="anthropic", env={"FIREWORKS_API_KEY": ""})
@@ -247,7 +260,7 @@ class ClaudeRouteGuardTest(unittest.TestCase):
         res = self._start(env={
             "TFY_API_KEY": "legacy-secret",
             "TRUEFOUNDRY_API_KEY": "legacy-secret-2",
-        })
+        }, model_provider="fireworks")
         self.assertTrue(res.get("ok"), res)
         env = self._composed_launch_env({
             "TFY_API_KEY": "legacy-secret",

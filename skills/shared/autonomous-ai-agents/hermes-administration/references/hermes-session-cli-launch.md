@@ -758,7 +758,7 @@ git rebase origin/main   # resolve conflicts if any
 Re-run the test suite once after the rebase before trusting any gate/review
 result from before it — treat the pre-rebase run as void.
 
-> **Policy:** Launch Claude Code through `claude_orchestrate` with the default `model_provider=fireworks`, `model_provider=anthropic` for the normal subscription login, or `model_provider=auto` for direct-first fallback. Clear ambient endpoint and config overrides before using the subscription route.
+> **Policy:** Launch Claude Code through `claude_orchestrate` with the default `model_provider=anthropic` for the normal subscription login and no fallback. Use `model_provider=fireworks` only by explicit instruction, or `model_provider=auto` only as an explicit opt-in to direct-first Fireworks fallback. Clear ambient endpoint and config overrides before using the subscription route.
 
 When launching a headless/interactive Claude Code CLI into a tmux pane for a
 handoff (this skill's core pattern, applied to `claude` instead of `hermes
@@ -818,8 +818,8 @@ triggered the escalation.
 
 ## Pitfall: routing `claude` to a third-party Anthropic-compatible endpoint (Fireworks/Kimi K3, or similar) — cached OAuth silently overrides env-var routing
 
-`claude_orchestrate`'s `model_provider` param (`fireworks` default; `auto`
-probes the direct subscription route first) exists because pointing the `claude` CLI at a non-Anthropic
+`claude_orchestrate`'s `model_provider` param (`anthropic` default with no fallback; explicit `auto`
+probes the direct subscription route first and may fall back to Fireworks) exists because pointing the `claude` CLI at a non-Anthropic
 endpoint via plain env vars (`ANTHROPIC_BASE_URL`,
 `ANTHROPIC_AUTH_TOKEN`) does NOT work reliably on a machine with an existing
 Claude Code OAuth login — the cached OAuth state overrides env-based routing,

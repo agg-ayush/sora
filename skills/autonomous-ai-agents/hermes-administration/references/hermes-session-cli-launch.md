@@ -759,7 +759,7 @@ git rebase origin/main   # resolve conflicts if any
 Re-run the test suite once after the rebase before trusting any gate/review
 result from before it — treat the pre-rebase run as void.
 
-> **Policy:** Claude Code must never run against the TrueFoundry gateway (pay-per-token `anthropic-primary` billing); a machine-wide managed hook and `claude_orchestrate` block it. Do not reuse a TF-gateway `ANTHROPIC_BASE_URL` for a Claude Code launch. The TF-gateway examples below are historical; launch Claude Code through `claude_orchestrate` with `model_provider=fireworks`.
+> **Policy:** Claude Code must never run against the TrueFoundry gateway (pay-per-token `anthropic-primary` billing); a machine-wide managed hook and `claude_orchestrate` block it. Do not reuse a TF-gateway `ANTHROPIC_BASE_URL` for a Claude Code launch. The TF-gateway examples below are historical; launch Claude Code through `claude_orchestrate` with the default `model_provider=anthropic` direct subscription route and no fallback. Use `model_provider=fireworks` only by explicit instruction, or `model_provider=auto` only as an explicit opt-in to direct-first Fireworks fallback.
 
 When launching a headless/interactive Claude Code CLI into a tmux pane for a
 handoff (this skill's core pattern, applied to `claude` instead of `hermes
@@ -825,8 +825,8 @@ triggered the escalation.
 
 ## Pitfall: routing `claude` to a third-party Anthropic-compatible endpoint (Fireworks/Kimi K3, or similar) — cached OAuth silently overrides env-var routing
 
-`claude_orchestrate`'s `model_provider` param (`fireworks` default;
-`truefoundry` is refused for the claude executor) exists because pointing the `claude` CLI at a non-Anthropic,
+`claude_orchestrate`'s `model_provider` param (`anthropic` default with no fallback; explicit `auto`
+probes the direct subscription route first and may fall back to Fireworks; `truefoundry` is refused for the claude executor) exists because pointing the `claude` CLI at a non-Anthropic,
 non-TF-gateway endpoint via plain env vars (`ANTHROPIC_BASE_URL`,
 `ANTHROPIC_AUTH_TOKEN`) does NOT work reliably on a machine with an existing
 Claude Code OAuth login — the cached OAuth state overrides env-based routing,

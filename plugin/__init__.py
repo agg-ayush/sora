@@ -879,7 +879,7 @@ def _start_session(args: dict) -> dict:
     model = str(args.get("model") or "").strip() or None
     effort = str(args.get("effort") or "").strip().lower() or None
     requested_provider = args.get("model_provider")
-    model_provider = str(requested_provider or ("fireworks" if executor == "claude" else "")).strip().lower()
+    model_provider = str(requested_provider or ("anthropic" if executor == "claude" else "")).strip().lower()
 
     if not task_id or not prompt or not workdir:
         return {"ok": False, "error": "task_id, prompt, and workdir are required"}
@@ -2012,10 +2012,10 @@ CLAUDE_ORCHESTRATE_SCHEMA = {
                 "type": "string",
                 "enum": ["auto", "anthropic", "fireworks"],
                 "description": (
-                    "Backend routing for the claude executor (start; default fireworks). "
-                    "auto probes the normal logged-in Claude Code config and falls back to Fireworks once "
-                    "only when that direct route fails with no model pinned; anthropic uses the normal config "
-                    "without fallback; fireworks uses Kimi K3.1 Pro in ~/.hermes/claude-code-fireworks "
+                    "Backend routing for the claude executor (start; default anthropic). "
+                    "anthropic probes and uses the normal logged-in Claude Code config without fallback; "
+                    "auto is an explicit opt-in that probes the normal config and falls back to Fireworks once "
+                    "only when that direct route fails with no model pinned; fireworks uses Kimi K3.1 Pro in ~/.hermes/claude-code-fireworks "
                     "without fallback. Omit for codex."
                 ),
             },
