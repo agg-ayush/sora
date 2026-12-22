@@ -20,7 +20,7 @@ Agent names carry the plugin prefix when launched: `hermes-dev-process:conforman
 /hermes-dev-process:card-review <design-path|none> range=<base>..<head> task_dir=<dir> round=<n> tier=<light|full|none>
 ```
 
-Run it inside the card worktree. Round 1 defaults to `base_commit` from `process.json` up to HEAD; round 2 and later default to the HEAD recorded by the previous round (fix diff only). It writes `<task-dir>/review/<agent>-r<round>.md` per agent and `<task-dir>/code-review-r<round>.md` with the verdict block. Run headless through `claude_orchestrate` with `model_provider=fireworks`.
+Run it inside the card worktree. Round 1 defaults to `base_commit` from `process.json` up to HEAD; round 2 and later default to the HEAD recorded by the previous round (fix diff only). It writes `<task-dir>/review/<agent>-r<round>.md` per agent and `<task-dir>/code-review-r<round>.md` with the verdict block. Run headless through `claude_orchestrate` with `model_provider=anthropic` and `model=opus`.
 
 ## TDD enforcement
 

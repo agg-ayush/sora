@@ -37,7 +37,8 @@ The toolkit is a Claude Code plugin — run it via a Claude Code session (the
 ```
 claude_orchestrate start:
   executor=claude,
-  model_provider=fireworks,   # kimi-k3 via Fireworks
+  model_provider=anthropic,
+  model=opus,                 # native Anthropic review route
   workdir=<the task's worktree>,
   effort=medium,
   prompt="Run `/pr-review-toolkit:review-pr` on the changes in this worktree
@@ -136,11 +137,13 @@ done
 ## Fallback (Claude Code auth down)
 
 If the Claude Code auth probe fails, the toolkit can't run (it's a Claude Code
-plugin). Fall back to the Hermes-native `requesting-code-review` skill — run its
-specialist batch (silent-failure-hunter, code-reviewer, comment-analyzer,
-type-design-analyzer, pr-test-analyzer, state-transition-reviewer) via
-`delegate_task` on the diff. These run on the global delegation model (kimi-k3).
-Note in the gate comment that review ran via the fallback, not the toolkit.
+plugin). STOP for explicit human approval before changing the model group or
+billing route. If approved, fall back to the Hermes-native `requesting-code-review`
+skill — run its specialist batch (silent-failure-hunter, code-reviewer,
+comment-analyzer, type-design-analyzer, pr-test-analyzer,
+state-transition-reviewer) via `delegate_task` on the diff. These run on the
+configured delegation model. Note in the gate comment that review ran via the
+approved fallback, not the toolkit.
 
 ## Pitfalls
 

@@ -192,8 +192,9 @@ under T2.
 
 **Rule:** if you're driving as T2 and about to `patch`/`write_file` a source
 file for any reason, stop — dispatch a `claude_orchestrate` session (worktree,
-`executor=claude`, `model_provider=fireworks`) with the exact fix described,
-then verify + commit through that session's normal flow. No exception for
+`executor=claude`, `model_provider=anthropic`, with `model=sonnet` for
+implementation/fix round 1 or `model=opus` for fix rounds 2-3) with the exact fix
+described, then verify + commit through that session's normal flow. No exception for
 "it's one line."
 
 ## 6. A required-Semgrep supply-chain finding is often a mutable-tag GitHub Action, not app logic
