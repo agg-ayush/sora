@@ -278,12 +278,24 @@ def install_watchdog(src: Path, dest: Path, repo_dir: str) -> int:
     updated = dict(current, expect=expect)
     if managed.get("repo") == "__REPO_DIR__":
         current_repo = current.get("repo")
-        legacy_repo = Path.home() / "hermes-setup"
-        if not current_repo or (
-            isinstance(current_repo, str)
-            and Path(os.path.expanduser(os.path.expandvars(current_repo))).resolve() == legacy_repo.resolve()
-        ):
+        if "repo" not in current or current_repo == "":
             updated["repo"] = repo_dir
+        elif not isinstance(current_repo, str) or not current_repo.strip():
+            log(f"ERROR: invalid watchdog repo in {dest}: expected a non-blank string path")
+            return 1
+        else:
+            legacy_repo = Path.home() / "hermes-setup"
+            try:
+                expanded = os.path.expanduser(os.path.expandvars(current_repo))
+                current_path = Path(os.path.abspath(expanded))
+                is_legacy = current_path == Path(os.path.abspath(legacy_repo))
+                if not is_legacy:
+                    current_path.resolve()
+            except (OSError, RuntimeError) as e:
+                log(f"WARNING: could not resolve custom watchdog repo {current_repo!r}: {e}; preserving it")
+            else:
+                if is_legacy:
+                    updated["repo"] = repo_dir
     if updated != current:
         try:
             atomic_write_text(dest, json.dumps(updated, indent=2) + "\n")

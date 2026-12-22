@@ -29,9 +29,41 @@ PROMPT = (
 def _api_key():
     try:
         from tools.tool_backend_helpers import resolve_provider_secret
-    except ImportError:
-        return os.environ.get("GEMINI_API_KEY", "")
+    except ModuleNotFoundError as exc:
+        if exc.name in {"tools", "tools.tool_backend_helpers"}:
+            return os.environ.get("GEMINI_API_KEY", "")
+        raise
     return resolve_provider_secret("GEMINI_API_KEY", "gemini")
+
+
+def _transcript(body):
+    if not isinstance(body, dict):
+        raise ValueError("response is not an object")
+    candidates = body.get("candidates")
+    if candidates is None:
+        return ""
+    if not isinstance(candidates, list):
+        raise ValueError("candidates is not a list")
+    if not candidates:
+        return ""
+    candidate = candidates[0]
+    if not isinstance(candidate, dict):
+        raise ValueError("candidate is not an object")
+    content = candidate.get("content")
+    if not isinstance(content, dict):
+        raise ValueError("content is not an object")
+    parts = content.get("parts")
+    if not isinstance(parts, list):
+        raise ValueError("parts is not a list")
+    texts = []
+    for part in parts:
+        if not isinstance(part, dict):
+            raise ValueError("part is not an object")
+        text = part.get("text", "")
+        if not isinstance(text, str):
+            raise ValueError("part text is not a string")
+        texts.append(text)
+    return "".join(texts).strip()
 
 
 def main() -> int:
@@ -40,7 +72,11 @@ def main() -> int:
         return 2
     path = sys.argv[1]
     model = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else DEFAULT_MODEL
-    key = _api_key()
+    try:
+        key = _api_key()
+    except ImportError as exc:
+        print(f"Gemini credential resolver error: {exc}", file=sys.stderr)
+        return 1
     if not key:
         print("GEMINI_API_KEY is not set", file=sys.stderr)
         return 1
@@ -70,8 +106,17 @@ def main() -> int:
     except urllib.error.HTTPError as exc:
         print(f"Gemini HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:500]}", file=sys.stderr)
         return 1
-    parts = (body.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-    text = "".join(p.get("text", "") for p in parts).strip()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(f"Gemini request failed: {exc}", file=sys.stderr)
+        return 1
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        print(f"Gemini returned invalid JSON: {exc}", file=sys.stderr)
+        return 1
+    try:
+        text = _transcript(body)
+    except ValueError as exc:
+        print(f"Gemini returned malformed response: {exc}; {json.dumps(body)[:500]}", file=sys.stderr)
+        return 1
     if not text:
         print(f"Gemini returned no transcript: {json.dumps(body)[:500]}", file=sys.stderr)
         return 1

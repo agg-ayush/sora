@@ -1837,7 +1837,7 @@ def _check_guards(restorer):
 
 def _is_legacy_setup_checkout(path: Path) -> bool:
     try:
-        return path.resolve() == (Path.home() / "hermes-setup").resolve()
+        return Path(os.path.abspath(path)) == Path(os.path.abspath(Path.home() / "hermes-setup"))
     except (OSError, RuntimeError):
         return False
 

@@ -96,8 +96,22 @@ class SkillTextTest(unittest.TestCase):
 
     def test_measurement_re_resolves_setup_repo_in_current_shell(self):
         measurement = self.text.split("**Measurement**", 1)[1].split("### Legacy cards", 1)[0]
-        self.assertIn('readlink -f "$HOME/.hermes/plugins/claude-orchestrate"', measurement)
+        self.assertIn('Path("~/.hermes/plugins/claude-orchestrate").expanduser().resolve(strict=True).parent', measurement)
+        self.assertNotIn("readlink -f", measurement)
         self.assertIn('python3 "$SETUP_REPO/scripts/process_metrics.py"', measurement)
+
+    def test_setup_repo_resolution_is_portable_and_fail_closed(self):
+        resolver = 'Path("~/.hermes/plugins/claude-orchestrate").expanduser().resolve(strict=True).parent'
+        paths = (
+            SKILL,
+            ROOT / "skills" / "shared" / "autonomous-ai-agents" / "hermes-administration" / "references" / "model-routing-and-latency.md",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                text = path.read_text("utf-8")
+                self.assertIn(resolver, text)
+                self.assertIn('|| exit 1', text)
+                self.assertNotIn("readlink -f", text)
 
     def test_no_em_dash_in_new_references(self):
         for name in ("implementer-brief.md",):

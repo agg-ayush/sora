@@ -269,8 +269,11 @@ def check_script_drift(problems: list[str], repo: str | None, exclude: list[str]
     Only flags scripts that ARE installed but stale — a repo script that isn't
     installed at all is not drift, it might be a helper/hook/non-cron script.
     """
-    if not repo:
+    if repo is None or repo == "":
         problems.append("script drift unchecked: watchdog config has no `repo`; set it to the setup checkout")
+        return
+    if not isinstance(repo, str) or not repo.strip():
+        problems.append("script drift unchecked: watchdog `repo` must be a non-blank string path")
         return
     source = Path(repo).expanduser() / "scripts"
     if not source.is_dir():

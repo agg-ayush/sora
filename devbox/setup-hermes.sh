@@ -5,6 +5,12 @@ set -euo pipefail
 
 log() { echo "[setup-hermes] $*"; }
 
+REQUIRED_SOURCES_MISSING=false
+missing_required_source() {
+  log "ERROR: required canonical skill source missing: $1"
+  REQUIRED_SOURCES_MISSING=true
+}
+
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 CLAUDE_HOME="$HOME/.claude"
@@ -71,7 +77,7 @@ link_claude_skills() {
     if [ -f "$src/SKILL.md" ]; then
       link_claude_skill "$src" "$CLAUDE_HOME/skills/$name"
     else
-      log "Claude Code $name source missing: $src"
+      missing_required_source "$src"
     fi
   done
   if [ ! -L "$FIREWORKS_DIR/skills" ] || [ "$(readlink "$FIREWORKS_DIR/skills")" != "$CLAUDE_HOME/skills" ]; then
@@ -81,6 +87,10 @@ link_claude_skills() {
 
 if [ "${CLAUDE_SKILLS_ONLY:-false}" = true ]; then
   link_claude_skills
+  if [ "$REQUIRED_SOURCES_MISSING" = true ]; then
+    log "ERROR: Claude Code skill cutover incomplete"
+    exit 1
+  fi
   log "Claude Code skills linked (Claude-only mode)"
   exit 0
 fi
@@ -153,7 +163,7 @@ if [ -d "$REPO_DIR/skills/shared" ]; then
   for rel in "${GENERIC_SHARED_SKILLS[@]}"; do
     src="$REPO_DIR/skills/shared/$rel"
     if [ ! -f "$src/SKILL.md" ]; then
-      log "WARNING: generic skill source missing: $src"
+      missing_required_source "$src"
       continue
     fi
     case "$rel" in _root/*) rel="${rel#_root/}" ;; esac
@@ -183,11 +193,17 @@ if [ -d "$REPO_DIR/skills/shared" ]; then
       ln -s "$src" "$dest"
     fi
   else
-    log "WARNING: top-level skill source missing: $src"
+    missing_required_source "$src"
   fi
   if [ ! -f "$HERMES_HOME/skills/software-development/design/SKILL.md" ]; then
     log "WARNING: $HERMES_HOME/skills/software-development/design does not resolve; /design-review falls back to the repo path"
   fi
+else
+  missing_required_source "$REPO_DIR/skills/shared"
+fi
+if [ "$REQUIRED_SOURCES_MISSING" = true ]; then
+  log "ERROR: Hermes skill cutover incomplete"
+  exit 1
 fi
 if [ "${HERMES_SKILLS_ONLY:-false}" = true ]; then
   log "shared skills linked (skills-only mode)"

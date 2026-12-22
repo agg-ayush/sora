@@ -121,6 +121,18 @@ class WatchdogRelayTests(unittest.TestCase):
         self.assertIn("repo", message)
         self.assertNotIn("hermes-setup", message)
 
+    def test_malformed_repo_reports_configuration_problem_without_traceback(self):
+        for repo in ({"path": "/home/ubuntu/sora"}, "  \t"):
+            with self.subTest(repo=repo):
+                problems = []
+                try:
+                    self.watchdog.check_script_drift(problems, repo)
+                except (TypeError, ValueError, OSError, RuntimeError) as exc:
+                    self.fail(f"malformed repo raised {type(exc).__name__}: {exc}")
+                self.assertEqual(len(problems), 1)
+                self.assertIn("repo", problems[0])
+                self.assertIn("non-blank string", problems[0])
+
     @mock.patch("subprocess.run")
     def test_cron_list_uses_launcher(self, run):
         run.return_value = subprocess.CompletedProcess([], 0, "", "")

@@ -1511,6 +1511,24 @@ class PluginDiscoveryTest(unittest.TestCase):
         self.assertEqual(self.discover(str(legacy)), {"canonical-plugin"})
         self.assertEqual(self.discover("", legacy / "scripts" / "hermes-state.py"), {"canonical-plugin"})
 
+    def test_valid_legacy_plugin_link_returns_no_known_plugins(self):
+        self.seed_legacy_checkout()
+        legacy = self.sb.home / "hermes-setup"
+        (legacy / "plugin").mkdir()
+        (self.sb.hermes / "plugins").mkdir()
+        (self.sb.hermes / "plugins" / "claude-orchestrate").symlink_to(legacy / "plugin")
+        self.assertIsNone(self.discover())
+
+    def test_legacy_alias_to_canonical_checkout_discovers_canonical_plugins(self):
+        repo = self.sb.home / "sora"
+        (repo / "hosts" / "wsl").mkdir(parents=True)
+        (repo / "hosts" / "wsl" / "plugins.txt").write_text("canonical-plugin\n")
+        (repo / "plugin").mkdir()
+        (self.sb.home / "hermes-setup").symlink_to(repo, target_is_directory=True)
+        (self.sb.hermes / "plugins").mkdir()
+        (self.sb.hermes / "plugins" / "claude-orchestrate").symlink_to(repo / "plugin")
+        self.assertEqual(self.discover(), {"canonical-plugin"})
+
     def test_missing_or_broken_plugin_link_returns_no_known_plugins(self):
         self.seed_legacy_checkout()
         self.assertIsNone(self.discover())

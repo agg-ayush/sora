@@ -1693,6 +1693,88 @@ class BootstrapTest(_SandboxCase):
 
 
 class SkillCutoverTest(_SandboxCase):
+    def scratch_setup_repo(self, sb, missing_launch_video=True):
+        repo = sb.tmp / "repo"
+        (repo / "devbox").mkdir(parents=True)
+        (repo / "scripts").mkdir()
+        (repo / "skills").mkdir()
+        shutil.copy2(_SETUP, repo / "devbox" / "setup-hermes.sh")
+        (repo / "devbox" / "platform.sh").symlink_to(_PLATFORM)
+        (repo / "scripts" / "claude-fireworks-config.sh").symlink_to(
+            _ROOT / "scripts" / "claude-fireworks-config.sh"
+        )
+        (repo / "skills" / "claude").symlink_to(_ROOT / "skills" / "claude", target_is_directory=True)
+        (repo / "skills" / "brainlift-writer").symlink_to(
+            _ROOT / "skills" / "brainlift-writer", target_is_directory=True
+        )
+        shared = repo / "skills" / "shared"
+        shared.mkdir()
+        for source in (_ROOT / "skills" / "shared").iterdir():
+            (shared / source.name).symlink_to(source, target_is_directory=source.is_dir())
+        creative = shared / "creative"
+        creative.unlink()
+        creative.mkdir()
+        for source in (_ROOT / "skills" / "shared" / "creative").iterdir():
+            if source.name != "launch-video" or not missing_launch_video:
+                (creative / source.name).symlink_to(source, target_is_directory=source.is_dir())
+        return repo
+
+    def test_missing_required_source_fails_then_restoration_retries(self):
+        cases = (
+            ("CLAUDE_SKILLS_ONLY", "skills/shared/creative/launch-video", ".claude/skills/launch-video"),
+            ("HERMES_SKILLS_ONLY", "skills/shared/creative/launch-video", ".hermes/skills/creative/launch-video"),
+            ("HERMES_SKILLS_ONLY", "skills/brainlift-writer", ".hermes/skills/brainlift-writer"),
+        )
+        for mode, source_rel, dest_rel in cases:
+            with self.subTest(mode=mode, source=source_rel):
+                sb = self.sandbox()
+                repo = self.scratch_setup_repo(
+                    sb, missing_launch_video=source_rel == "skills/shared/creative/launch-video"
+                )
+                source = repo / source_rel
+                canonical_source = _ROOT / source_rel
+                if source.is_symlink():
+                    source.unlink()
+                dest = sb.home / dest_rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                old_source = sb.tmp / "old-checkout" / source.name
+                dest.symlink_to(old_source, target_is_directory=True)
+                public = sb.tmp / "public_skills"
+                (public / "brainlift").mkdir(parents=True)
+                (public / "brainlift" / "SKILL.md").write_text("---\nname: brainlift\n---\n")
+
+                command = f'{mode}=true bash "{repo / "devbox" / "setup-hermes.sh"}"'
+                failed = sb.run(command, {"PUBLIC_SKILLS": str(public)})
+                self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+                self.assertIn("required canonical skill source", failed.stdout + failed.stderr)
+                self.assertTrue(dest.is_symlink())
+                self.assertEqual(dest.readlink(), old_source)
+
+                source.symlink_to(canonical_source, target_is_directory=True)
+                retried = sb.run(command, {"PUBLIC_SKILLS": str(public)})
+                self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+                self.assertTrue(dest.is_symlink())
+                self.assertEqual(dest.readlink(), source)
+
+    def test_linux_box_setup_retains_retired_aws_correction(self):
+        text = (_ROOT / "skills" / "shared" / "devops" / "linux-box-setup" / "SKILL.md").read_text()
+        retired_commands = (
+            r"\bsaml2aws\b",
+            r"trilogy-aws-key",
+            r"aws-creds-refresh",
+            r"aws-keep-hot",
+            r"aws-token-refresh",
+            r"devpod\s+provider\s+add\s+aws",
+            r"devpod\s+up[^\n]*--provider\s+aws",
+            r"aws\s+sts\s+get-caller-identity",
+            r"AWS SAML creds expire",
+        )
+        for pattern in retired_commands:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(text, re.compile(pattern, re.I))
+        self.assertIn("Retired AWS access was revoked", text)
+        self.assertIn("no local refresh path", text)
+
     def test_hermes_links_legacy_shared_skills_and_top_level_brainlift_writer(self):
         sb = self.sandbox()
         real = sb.home / ".hermes" / "skills" / "brainlift-writer"
