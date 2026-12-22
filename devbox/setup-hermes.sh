@@ -65,7 +65,7 @@ link_claude_skills() {
     log "Claude Code brainlift source missing: $public_skills/brainlift"
   fi
   # Shared skills that Claude Code also loads (single source under skills/shared; Hermes links them below).
-  for rel in research/research; do
+  for rel in research/research creative/launch-video; do
     name="$(basename "$rel")"
     src="$REPO_DIR/skills/shared/$rel"
     if [ -f "$src/SKILL.md" ]; then
@@ -102,17 +102,23 @@ for rel in "${LEGACY_MANAGED_SKILLS[@]}"; do
   fi
 done
 GENERIC_SHARED_SKILLS=(
+  _root/cloudwatch-session-rca
   _root/local-state-monitoring
   _root/plain-language-validator
   _root/security-audit
   autonomous-ai-agents/agent-orchestration-patterns
+  autonomous-ai-agents/claude-code
   autonomous-ai-agents/computer-use
   autonomous-ai-agents/hermes-agent
   autonomous-ai-agents/hermes-administration
   autonomous-ai-agents/merge-reconciler
   communication/executive-summary-writing
+  creative/architecture-diagramming
+  creative/launch-video
   creative/mockup-review-iteration
+  creative/product-ui-review
   devops/kanban-run-forensics
+  devops/linux-box-setup
   devops/terminal-emulator-keybindings
   github/github-auth
   github/github-code-review
@@ -120,16 +126,21 @@ GENERIC_SHARED_SKILLS=(
   github/github-issues
   github/github-pr-workflow
   github/github-repo-management
+  mlops/mlops-toolkit
   productivity/document-to-action-items
+  productivity/gog-cli
   productivity/meeting-action-items
   productivity/ocr-and-documents
   productivity/pdf
   productivity/session-librarian
   research/research
   research/sherlock
+  software-development/acrobat-sign-api
+  software-development/adobe-sign-v6-prefill
   software-development/dependency-advisory-remediation
   software-development/design
   software-development/hermes-agent-skill-authoring
+  software-development/learning-app-components
   software-development/plan
   software-development/pr-verification-audits
   software-development/python-testing-pitfalls
@@ -158,6 +169,22 @@ if [ -d "$REPO_DIR/skills/shared" ]; then
     fi
     ln -s "$src" "$dest"
   done
+  src="$REPO_DIR/skills/brainlift-writer"
+  dest="$HERMES_HOME/skills/brainlift-writer"
+  if [ -f "$src/SKILL.md" ]; then
+    if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$src" ]; then
+      :
+    else
+      if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+        mv "$dest" "$HERMES_HOME/cache/$(basename "$dest")-$(date +%Y%m%d-%H%M%S)-$$"
+      elif [ -L "$dest" ]; then
+        rm "$dest"
+      fi
+      ln -s "$src" "$dest"
+    fi
+  else
+    log "WARNING: top-level skill source missing: $src"
+  fi
   if [ ! -f "$HERMES_HOME/skills/software-development/design/SKILL.md" ]; then
     log "WARNING: $HERMES_HOME/skills/software-development/design does not resolve; /design-review falls back to the repo path"
   fi
@@ -699,6 +726,7 @@ COMMON_SCRIPTS=(
   orphan-reaper.py
   pr-wait.py
   setup-claude-k3.sh
+  stt-gemini.py
   t3-stop-gate.py
   test-error-journal.py
   watch_ci_main.py

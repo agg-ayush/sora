@@ -1472,6 +1472,41 @@ class RewriteUnitTest(unittest.TestCase):
             self.assertIsNotNone(sb.mod.find_restore_skip(manifest, "hermes", f"scripts/{Path(rel).name}"), rel)
 
 
+class PluginDiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.sb = Sandbox(self)
+        self.installed_script = self.sb.hermes / "scripts" / "hermes-state.py"
+
+    def discover(self):
+        with (
+            mock.patch.dict(os.environ, {"REPO_DIR": ""}),
+            mock.patch.object(self.sb.mod, "__file__", str(self.installed_script)),
+        ):
+            return self.sb.mod._plugins_txt_names("wsl")
+
+    def seed_legacy_checkout(self):
+        legacy = self.sb.home / "hermes-setup" / "hosts" / "wsl"
+        legacy.mkdir(parents=True)
+        (legacy / "plugins.txt").write_text("legacy-plugin\n")
+
+    def test_discovers_setup_checkout_through_claude_orchestrate_link(self):
+        self.seed_legacy_checkout()
+        repo = self.sb.home / "sora"
+        (repo / "hosts" / "wsl").mkdir(parents=True)
+        (repo / "hosts" / "wsl" / "plugins.txt").write_text("canonical-plugin\n")
+        (repo / "plugin").mkdir()
+        (self.sb.hermes / "plugins").mkdir()
+        (self.sb.hermes / "plugins" / "claude-orchestrate").symlink_to(repo / "plugin")
+        self.assertEqual(self.discover(), {"canonical-plugin"})
+
+    def test_missing_or_broken_plugin_link_returns_no_known_plugins(self):
+        self.seed_legacy_checkout()
+        self.assertIsNone(self.discover())
+        (self.sb.hermes / "plugins").mkdir()
+        (self.sb.hermes / "plugins" / "claude-orchestrate").symlink_to(self.sb.home / "missing" / "plugin")
+        self.assertIsNone(self.discover())
+
+
 class RestoreScriptsTest(RestoreBase):
     def test_pre_cleanup_bundle_does_not_recreate_company_managed_paths(self):
         sb = self.sb

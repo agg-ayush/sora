@@ -43,10 +43,11 @@ pushed to the git repo that backs it up / is used for `skills.external_dirs`.
    the correct pattern, not something to flag.
 6. Run the repo's test suite after staging (if one exists) before pushing,
    same bar as any other commit.
-7. The setup repo (`hermes-setup`) is the user's own infra: commit and push
-   straight to its `main` on every host and leave both hosts clean and
-   identical. For any other repo where work goes on a branch, never leave
-   the branch latent: open the PR in the same pass.
+7. The setup repo (`agg-ayush/sora`, cloned locally as `~/sora`) is the user's
+   own infra: commit on a non-main branch and open a PR, never commit directly
+   to `main`. After merge, leave both hosts clean and identical. For any other
+   repo where work goes on a branch, never leave the branch latent: open the PR
+   in the same pass.
 
 ## Linking tracked and third-party skills on every host
 
@@ -61,7 +62,7 @@ Don't stop at copying a skill into the setup repo. `setup-hermes.sh` has to make
 ## Renaming the setup repo's local clone
 
 Keep the local folder name equal to the remote repo name (the remote is
-`hermes-setup`). Renaming is a cross-host change, not a `mv`:
+`agg-ayush/sora`, so the local clone is `~/sora`). Renaming is a cross-host change, not a `mv`:
 1. `mv` the clone on every host (Mac and sora) — a one-host rename leaves
    the other host's paths dangling.
 2. Rewrite references outside the repo: shell rc files, `~/.hermes/scripts/`

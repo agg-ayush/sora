@@ -1841,7 +1841,16 @@ def _plugins_txt_names(profile):
         base = Path(repo)
     else:
         here = Path(__file__).resolve().parent.parent
-        base = here if (here / "hosts").is_dir() else Path.home() / "hermes-setup"
+        if (here / "hosts").is_dir():
+            base = here
+        else:
+            plugin = hermes_home() / "plugins" / "claude-orchestrate"
+            try:
+                base = plugin.resolve(strict=True).parent
+            except (OSError, RuntimeError):
+                return None
+            if base == Path.home() / "hermes-setup":
+                return None
     path = base / "hosts" / profile / "plugins.txt"
     try:
         lines = path.read_text().splitlines()

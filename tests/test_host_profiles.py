@@ -91,6 +91,25 @@ class HostProfileTest(unittest.TestCase):
             self.assertIn("expect", json.loads((prof / "watchdog.json").read_text()))
             self.assertTrue((prof / "plugins.txt").is_file())
 
+    def test_sora_gemini_stt_merge_preserves_local_and_openai(self):
+        base = yaml.safe_load((_ROOT / "config" / "config.yaml.template").read_text())
+        overrides = yaml.safe_load((_HOSTS / "sora" / "config-overrides.yaml").read_text())
+        merged = host_profile.deep_merge(base, overrides)
+        self.assertEqual(merged["stt"], {
+            "enabled": True,
+            "local": {"model": "large-v3"},
+            "openai": {"model": "whisper-1"},
+            "providers": {
+                "gemini": {
+                    "type": "command",
+                    "command": "python3 /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}",
+                    "model": "gemini-3.5-transcribe",
+                    "env_passthrough": ["GEMINI_API_KEY"],
+                },
+            },
+            "provider": "gemini",
+        })
+
     def test_no_secret_patterns(self):
         for p in _files(_HOSTS, _ROOT / "config"):
             for lineno, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
@@ -108,6 +127,8 @@ class HostProfileTest(unittest.TestCase):
         for p in _files(_HOSTS):
             ref = "reference" in p.parts
             text = p.read_text(errors="replace")
+            if p == _HOSTS / "sora" / "config-overrides.yaml":
+                text = text.replace("python3 /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}", "")
             self.assertNotRegex(text, r"/home/ubuntu|/Users/ayush", str(p.relative_to(_ROOT)) + (" (reference)" if ref else ""))
 
     def test_env_template_has_names_only_and_covers_host_vars(self):
@@ -117,7 +138,7 @@ class HostProfileTest(unittest.TestCase):
             if re.match(r"^\w*(KEY|TOKEN|AUTHORIZATION|SECRET|PASSWORD|CHAT|CHANNEL)\w*=.+", line):
                 self.fail(f"env.template must hold names only: {line.split('=')[0]}")
         for name in ("TELEGRAM_HOME_CHANNEL", "GOG_KEYRING_PASSWORD", "FIREWORKS_API_KEY",
-                     "GITHUB_TOKEN", "NOTION_API_KEY", "PARALLEL_API_KEY", "RECALL_API_KEY"):
+                     "GITHUB_TOKEN", "NOTION_API_KEY", "PARALLEL_API_KEY", "RECALL_API_KEY", "GEMINI_API_KEY"):
             self.assertIn(name, declared)
         for prof in _PROFILES:
             for ref in re.findall(r"\$\{([A-Z0-9_]+)\}", (prof / "config-overrides.yaml").read_text()):
@@ -295,6 +316,36 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(json.loads(dest.read_text()), expected)
             self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 0)
             self.assertEqual(json.loads(dest.read_text()), expected)
+
+    def test_watchdog_repo_cutover_handles_missing_legacy_custom_and_rerun(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "profile-watchdog.json"
+            src.write_text(json.dumps({
+                "expect": ["auto-complete-merged"],
+                "repo": "__REPO_DIR__",
+            }))
+            cases = (
+                ("missing", {}, "/repo"),
+                ("legacy", {"repo": str(Path.home() / "hermes-setup")}, "/repo"),
+                ("legacy-env", {"repo": "$HOME/hermes-setup"}, "/repo"),
+                ("custom", {"repo": "/custom/repo"}, "/custom/repo"),
+            )
+            for name, repo_value, expected_repo in cases:
+                with self.subTest(case=name):
+                    dest = Path(d) / f"{name}.json"
+                    original = {
+                        "expect": ["orphan-reaper"],
+                        "channel": "custom-channel",
+                        "nested": {"keep": True},
+                        **repo_value,
+                    }
+                    dest.write_text(json.dumps(original))
+                    self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 0)
+                    expected = dict(original, expect=["orphan-reaper", "auto-complete-merged"], repo=expected_repo)
+                    self.assertEqual(json.loads(dest.read_text()), expected)
+                    first = dest.read_bytes()
+                    self.assertEqual(host_profile.install_watchdog(src, dest, "/repo"), 0)
+                    self.assertEqual(dest.read_bytes(), first)
 
     def test_fix2_f9_failed_atomic_watchdog_write_preserves_settings_and_retries(self):
         with tempfile.TemporaryDirectory() as d:

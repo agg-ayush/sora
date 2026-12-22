@@ -6,33 +6,26 @@ version: 1.0.0
 
 # Linux box setup / migration checklist
 
-Verified end-to-end on the Sep 2026 Mac → EC2 (Ubuntu 24.04) migration. Order matters: AWS creds before devpod provider work; gog last (needs a human OAuth step).
+Verified end-to-end on the Sep 2026 Mac → EC2 (Ubuntu 24.04) migration. Order matters: gog last (needs a human OAuth step). Retired AWS access was revoked (Nov 2026): no AWS creds on this box and no local refresh path.
 
 ## 1. Baseline
 
-- `hermes doctor` — core health. Expect 2 findings on a fresh box: Bedrock ExpiredToken (fix is #3) + missing optional keys.
-- Missing-binary sweep: `for b in gog gh aws devpod claude hermes node python3 uv docker rg saml2aws flow; do command -v $b; done`
-- `gh auth status`, `aws sts get-caller-identity`, `gog auth doctor --check` — the three auth pillars.
+- `hermes doctor` — core health. Expect findings on a fresh box: Bedrock ExpiredToken (retired AWS access revoked — nothing to fix locally) + missing optional keys.
+- Missing-binary sweep: `for b in gog gh aws devpod claude hermes node python3 uv docker rg flow; do command -v $b; done`
+- `gh auth status`, `gog auth doctor --check` — the auth pillars.
 
 ## 2. GitHub (human does the device flow)
 
 `gh auth login` → HTTPS → web browser. Then `gh auth refresh -s read:packages -s project` (private npm scope for `@<org>/*`). Then agent: write `~/.npmrc` with `@<org>:registry=https://npm.pkg.github.com` + the gh token as `_authToken`, chmod 600.
 
-## 3. AWS saml2aws (no keychain on Linux)
-
-- Password file at `~/.config/saml2aws/.trilogy-password` (chmod 600) — one-time human entry.
-- Refresh: `~/.hermes/scripts/aws-creds-refresh.sh` — tmux-drives `saml2aws login`, types password from file, mirrors `[trilogy]` → `[default]`.
-- Auto-refresh hook `~/.hermes/agent-hooks/aws-token-refresh.sh` must be (a) `chmod +x` — migration strips exec bits, (b) registered: `hermes config set hooks.post_tool_call '[{"matcher": "", "command": "/home/ubuntu/.hermes/agent-hooks/aws-token-refresh.sh", "timeout": 10}]'`, (c) approved — first `hermes hooks test post_tool_call` with `HERMES_ACCEPT_HOOKS=1`, or ask the user to approve the prompt.
-- Verify: `env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin:/snap/bin aws sts get-caller-identity` (aws is /snap/bin — plain sanitized PATH misses it).
-
-## 4. Git plumbing
+## 3. Git plumbing
 
 - `git config --global user.name/email` BEFORE any commit or the author is `Ubuntu <ubuntu@...>`.
 - `core.hooksPath=~/.git-hooks` with a no-main-branch `pre-commit` guard; negative-test by attempting an empty commit on main (expect exit 1).
 - `ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts`.
 - Remote URLs must never embed `gho_` tokens: `git remote set-url origin https://github.com/<o>/<r>.git` (gh credential helper covers auth).
 
-## 5. devpod — LOCAL DOCKER provider
+## 4. devpod — LOCAL DOCKER provider
 
 Do NOT `provider add aws` — isolation now = local container, no second EC2.
 
@@ -43,7 +36,7 @@ Do NOT `provider add aws` — isolation now = local container, no second EC2.
 - Verify inside: `docker exec <container> bash -lc 'node --version; claude --version; hermes --version'`. `devpod ssh devbox -- <cmd>` (non-interactive) has a tunnel quirk in v0.6.15 — use docker exec for scripted checks.
 - Human, inside container, when first needed: `gh auth login`, `~/setup-hermes.sh`, one `claude` OAuth.
 
-## 6. gog (Google Workspace)
+## 5. gog (Google Workspace)
 
 - Binary: single release tarball from `openclaw/gogcli` → `~/.local/bin/gog`.
 - Auth needs a DESKTOP-type `client_secret*.json` (type `installed`, loopback redirects allowed). A web-type client fails with `Error 400: redirect_uri_mismatch` and no file fix can help — redirect URIs are enforced server-side. If the bundle only has client_id, ask for the desktop secret specifically.
@@ -52,10 +45,10 @@ Do NOT `provider add aws` — isolation now = local container, no second EC2.
 - Scopes Mac-parity+chat: `calendar,drive,docs,sheets,slides,gmail,chat,contacts,tasks,meet`. `--services user` is not a valid value (email/openid are implicit).
 - Verify: `gog auth doctor --check`, then live `gog --readonly drive ls --max 3` + `docs cat`.
 
-## 7. Mac handoff bundle pattern
+## 6. Mac handoff bundle pattern
 
 When migrating FROM the Mac, one consolidated ask to the local agent: gog config dir + client_secret desktop json, `~/.ti-eval-teams-token`, `grep -E "GOG_|TFY_|ANTHROPIC_|NPM_|AWS_" ~/.zshrc` output. Never ask for keychain/keyring dumps — non-transferable, everything re-mints. Shred the bundle immediately after import. AppleDouble `._*` files and `LIBARCHIVE.xattr` tar warnings are noise.
 
-## 8. ti-hiring evaluator
+## 7. ti-hiring evaluator
 
 Repo `<org>/ti-hiring` → `~/ti-hiring`. flow lives in `evaluator-workflow/` (NOT repo root — root package.json is husky-only). Needs `read:packages` npmrc (see #2). esbuild postinstall needs `npm install-scripts approve esbuild`. Evaluator RUNS additionally need `~/.ti-eval-teams-token` (chmod 600) with the env-i invocation from memory — never ANTHROPIC_BASE_URL/API_KEY.

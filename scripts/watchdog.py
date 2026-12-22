@@ -270,6 +270,7 @@ def check_script_drift(problems: list[str], repo: str | None, exclude: list[str]
     installed at all is not drift, it might be a helper/hook/non-cron script.
     """
     if not repo:
+        problems.append("script drift unchecked: watchdog config has no `repo`; set it to the setup checkout")
         return
     source = Path(repo).expanduser() / "scripts"
     if not source.is_dir():
@@ -333,7 +334,7 @@ def main() -> int:
     check_platforms(problems, ignore=cfg.get("ignore_platforms"))
     if cfg.get("check_autoupdate", False):
         check_autoupdate(problems)
-    check_script_drift(problems, cfg.get("repo", str(Path.home() / "hermes-setup")), exclude=cfg.get("drift_exclude"))
+    check_script_drift(problems, cfg.get("repo"), exclude=cfg.get("drift_exclude"))
     if expect:
         check_jobs(problems, expect, _platform.last_wake(), suppressed)
     else:

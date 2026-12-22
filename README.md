@@ -21,13 +21,13 @@ hosts/      per-host profiles (mac, sora, wsl): host-only scripts, systemd/launc
 Run the idempotent setup script (`devbox/setup-hermes.sh`) — it installs sidelined tools (`ruff`, `oxlint`, `smem`), wires the `claude-orchestrate` and `synapse-mem` plugins, syncs the explicit generic skill catalog, scripts, and agent-hooks (`subagent-ledger.py`, `red-gate.py`), links `~/.hermes/claude-code-fireworks` (`CLAUDE.md`, `skills/`, `plugins/`) to `~/.claude` with all plugins enabled, patches `pr-review-toolkit`, and sets global gitignore (`.serena/`, `.ui-flow/`):
 
 ```bash
-git clone https://github.com/agg-ayush/sora.git ~/hermes-setup
-bash ~/hermes-setup/devbox/setup-hermes.sh
+git clone https://github.com/agg-ayush/sora.git ~/sora
+bash ~/sora/devbox/setup-hermes.sh
 ```
 
 What `devbox/setup-hermes.sh` sets up:
 1. **Sidelined CLI binaries:** `ruff` (`uv tool install ruff`), `oxlint` (`npm install -g oxlint`), and `smem` (`~/repos/synapse-mem/integrations/install/install-smem.sh` if cloned).
-2. **Hermes plugins & memory:** Symlinks `~/hermes-setup/plugin` → `~/.hermes/plugins/claude-orchestrate` and activates `synapse-mem` (`memory.provider: synapse-mem`).
+2. **Hermes plugins & memory:** Symlinks `~/sora/plugin` → `~/.hermes/plugins/claude-orchestrate` and activates `synapse-mem` (`memory.provider: synapse-mem`).
 3. **Hermes skills:** Symlinks `tier1-suborchestration`, `tier2-orchestration`, the explicit generic shared-skill allowlist, and generic Claude Code frontend/research skills.
 4. **Scripts & hooks:** Copies generic repo scripts into `~/.hermes/scripts/` and hooks into `~/.hermes/agent-hooks/`.
 5. **Claude Code setup:** Links `~/.hermes/claude-code-fireworks/{CLAUDE.md,skills,plugins}` → `~/.claude/`, enables installed plugins in the isolated Fireworks `settings.json`, and copies the `state-transition-reviewer` specialist into `pr-review-toolkit`. A real legacy `~/.hermes/claude-k3-config` is moved into place and left as a relative link; if both real directories exist, setup stops without changing either.
@@ -56,7 +56,7 @@ Sora runs entirely inside a WSL2 Linux distro; nothing is installed on the Windo
 shell open inside it as your normal user. Clone into the Linux home directory, not under `/mnt/c/`.
 
 ```bash
-git clone https://github.com/agg-ayush/sora.git ~/hermes-setup && bash ~/hermes-setup/devbox/bootstrap-wsl.sh
+git clone https://github.com/agg-ayush/sora.git ~/sora && bash ~/sora/devbox/bootstrap-wsl.sh
 ```
 
 `devbox/bootstrap-wsl.sh` is idempotent (re-run it at any time; `--dry-run` shows what it would do and exits 2
@@ -84,7 +84,7 @@ systemd=true
 ```
 
 **Gateway:** the `wsl` profile does not install the Hermes gateway service by default, and Hermes cron jobs only
-run while a gateway is running. Opt in with `HERMES_INSTALL_GATEWAY=true bash ~/hermes-setup/devbox/setup-hermes.sh`.
+run while a gateway is running. Opt in with `HERMES_INSTALL_GATEWAY=true bash ~/sora/devbox/setup-hermes.sh`.
 The watchdog timer, which reports on the gateway, is installed only together with it. If the opt-in fails, setup
 prints an error block with the re-run command and exits 3. Without systemd the gateway falls back to running under
 `nohup` and stops when its WSL session closes. A gateway unit installed before systemd was turned on is not enabled

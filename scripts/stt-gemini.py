@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Gemini STT command provider for Hermes (stt.providers.gemini type: command).
+
+Usage: stt-gemini.py <audio_path> [model]
+Reads GEMINI_API_KEY from the environment. Prints the transcript to stdout
+(Hermes uses stdout when no {output_path} file is written).
+"""
+import base64
+import json
+import mimetypes
+import os
+import sys
+import urllib.request
+
+MIME_BY_EXT = {
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg",
+    ".mp3": "audio/mp3", ".wav": "audio/wav", ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
+    ".webm": "audio/webm", ".aiff": "audio/aiff", ".aif": "audio/aiff",
+}
+DEFAULT_MODEL = "gemini-3.5-transcribe"
+PROMPT = (
+    "Transcribe this audio verbatim. Preserve names, numbers, technical terms and "
+    "mixed-language speech exactly as spoken. Output only the transcript, with no "
+    "commentary, labels or formatting."
+)
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: stt-gemini.py <audio_path> [model]", file=sys.stderr)
+        return 2
+    path = sys.argv[1]
+    model = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else DEFAULT_MODEL
+    key = os.environ.get("GEMINI_API_KEY", "")
+    if not key:
+        print("GEMINI_API_KEY is not set", file=sys.stderr)
+        return 1
+    ext = os.path.splitext(path)[1].lower()
+    mime = MIME_BY_EXT.get(ext) or mimetypes.guess_type(path)[0] or "audio/ogg"
+    with open(path, "rb") as f:
+        audio_b64 = base64.b64encode(f.read()).decode("ascii")
+    payload = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"inline_data": {"mime_type": mime, "data": audio_b64}},
+                {"text": PROMPT},
+            ],
+        }],
+        "generationConfig": {"temperature": 0},
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            body = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        print(f"Gemini HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:500]}", file=sys.stderr)
+        return 1
+    parts = (body.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts).strip()
+    if not text:
+        print(f"Gemini returned no transcript: {json.dumps(body)[:500]}", file=sys.stderr)
+        return 1
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

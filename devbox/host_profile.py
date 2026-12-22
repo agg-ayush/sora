@@ -275,8 +275,16 @@ def install_watchdog(src: Path, dest: Path, repo_dir: str) -> int:
         expect = [item for index, item in enumerate(expect) if item != name or index == first]
     else:
         expect.append(name)
-    if expect != current.get("expect", []):
-        updated = dict(current, expect=expect)
+    updated = dict(current, expect=expect)
+    if managed.get("repo") == "__REPO_DIR__":
+        current_repo = current.get("repo")
+        legacy_repo = str(Path.home() / "hermes-setup")
+        if "repo" not in current or (
+            isinstance(current_repo, str)
+            and os.path.expanduser(os.path.expandvars(current_repo)) == legacy_repo
+        ):
+            updated["repo"] = repo_dir
+    if updated != current:
         try:
             atomic_write_text(dest, json.dumps(updated, indent=2) + "\n")
         except OSError as e:
