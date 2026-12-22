@@ -117,8 +117,8 @@ No chat ids or secrets are stored: scripts read `TELEGRAM_HOME_CHANNEL` from `~/
 ## Usage
 
 ```bash
-holo 1      # start Tier-1 (per-repo dispatcher)
-holo 2      # start Tier-2 (per-issue supervisor, usually spawned by T1)
+holo 1      # start Tier-1 (per-repo dispatcher, Sonnet)
+holo 2      # start Tier-2 (per-issue supervisor, Opus; usually spawned by T1)
 holo dash   # open the web dashboard (localhost:9119)
 ```
 

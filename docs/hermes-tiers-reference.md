@@ -1,6 +1,6 @@
 # Hermes Multi-Tier Orchestration — Reference
 
-**Last updated: 2026-08-08.** The tier system is built, migrated to kanban, E2E
+**Last updated: 2026-12-22.** The tier system is built, migrated to kanban, E2E
 validated, audited (audit-2026-07-30), and self-healing reaper added.
 
 ---
@@ -15,16 +15,16 @@ design, design review, implementation, tests, code review — is a T3 session. W
 the tier docs say T2 "authors a design doc", that means T2 spawns a T3 session which
 authors it.
 
-- **T1** (per-repo, long-lived) — a *pure stateless dispatcher*. Takes task
+- **T1** (per-repo, long-lived, Sonnet) — a *pure stateless dispatcher*. Takes task
   descriptions, triages design-vs-build FROM THE DESCRIPTION ALONE (never reads
   source), creates a kanban task, and hands the RAW task to T2 — with a
   needs-design flag. T1 does NOT run the design loop or spawn design authors/
   reviewers; that's T2's job. Stays warm across many issues (~1-2% context
   each). Points the user at the dashboard for progress.
-- **T2** (per-issue, spawned in tmux) — a *design + implementation supervisor*.
+- **T2** (per-issue, spawned in tmux, Opus) — a *design + implementation supervisor*.
   Claims the kanban task (atomic lock). If needs-design (and no doc was handed
-  in), runs the design author (Kimi K3.1 Pro via Fireworks, high effort) + design review
-  (Kimi K3.1 Pro via Fireworks, medium effort, fresh session, 3-round cap) loop ITSELF, attaches the accepted doc,
+  in), runs the design author (native Anthropic Opus, high effort) + design review
+  (native Anthropic Opus, medium effort, fresh session, 3-round cap) loop ITSELF, attaches the accepted doc,
   then implements unit-by-unit against it. Spawns T3 coding sessions in isolated
   worktrees, runs the exit gate (impl + tests + review — each gate step that
   needs work done is itself a T3 session), raises a GitHub PR, moves to `review`,
@@ -32,9 +32,10 @@ authors it.
   when done. Heartbeats kanban to keep the claim alive (TTL 900s).
   Never writes the implementation itself.
 - **T3** — the executor: the Codex CLI or the Claude Code CLI, driven in tmux by
-  the `claude-orchestrate` plugin, on the prescribed per-phase route: design author,
-  design review, implementation and code review all use Claude Code/Kimi K3.1 Pro
-  via Fireworks (`model_provider=fireworks`). The
+  the `claude-orchestrate` plugin, on the prescribed per-phase route. Claude Code
+  uses native Anthropic (`model_provider=anthropic`): Opus for design author/review,
+  code review, pr-review-toolkit, and fix rounds 2-3; Sonnet for implementation and
+  fix round 1. Fireworks is only an explicitly requested alternative. T3 is the
   only layer that reads or writes repo files. One session per work unit, whatever
   the kind: design, design review, implementation, tests, code review. Reports
   `DONE|DONE_WITH_CONCERNS|NEEDS_CONTEXT|BLOCKED`.
@@ -69,8 +70,8 @@ holo 2
 
 | Command | Does |
 |---------|------|
-| `holo` or `holo 1` | `hermes -s tier1-suborchestration` — Tier-1 session (default) |
-| `holo 2` | `hermes -s tier2-orchestration` — Tier-2 session |
+| `holo` or `holo 1` | `hermes -s tier1-suborchestration -m sonnet` — Tier-1 session (default) |
+| `holo 2` | `hermes -s tier2-orchestration -m opus` — Tier-2 session |
 | `holo dash` | `hermes dashboard` — web dashboard at localhost:9119 |
 
 Tier sessions MUST be persistent interactive tmux sessions, NOT `hermes … -q`
@@ -168,16 +169,21 @@ cleanup (branch/worktree, `kanban complete` + `reclaim`) → self-terminate.
 Probe per the tier2 skill's principle #7 — Claude steps via the plugin with the
 step's own `model_provider` (never raw `claude -p`), direct Codex steps via the
 configured executor/model (`codex exec -m <bare-id>`). The routing summary, in short:
-design author/review, implementation and code review → `executor=claude,
-model_provider=fireworks` (Claude Code is never routed through TrueFoundry). An omitted provider
-uses the direct Anthropic subscription route and never falls back. Explicit `auto` uses a separate
-PONG probe to try the normal Claude Code login first, then falls back once to Fireworks only when
-that probe fails with no model pinned. Explicit `anthropic` and `fireworks` routes never switch. A
-dead explicit route is a STOP for approval — never an automatic model-group/billing switch.
+design author/review and code review (including pr-review-toolkit) → `executor=claude,
+model_provider=anthropic, model=opus`; implementation and fix round 1 → `executor=claude,
+model_provider=anthropic, model=sonnet`; fix rounds 2-3 → `executor=claude,
+model_provider=anthropic, model=opus`. Claude Code is never routed through TrueFoundry. An omitted
+provider uses the direct Anthropic subscription route and never falls back. Explicit `auto` uses a
+separate PONG probe to try the normal Claude Code login first, then falls back once to Fireworks
+only when that probe fails with no model pinned; it is not a tier default. Explicit `anthropic` and
+`fireworks` routes never switch. Use Fireworks only when the human explicitly requests that
+alternative. A dead explicit route is a STOP for approval — never an automatic model-group/billing
+switch.
 
 **Effort (defaults):** T2 design author/reviser = `effort=high` (design is
-judgment-heavy, Kimi K3.1 Pro via Fireworks). T2 implementation uses the Fireworks
-launcher's default effort. T2 design/code review (Kimi K3.1 Pro via Fireworks) = `effort=medium`.
+judgment-heavy, native Anthropic Opus). T2 implementation uses the launcher's default
+effort with native Anthropic Sonnet. T2 design/code review (native Anthropic Opus) =
+`effort=medium`.
 A *thinking* session is not a stalled one — stall detection ignores file-staleness
 when the pane shows an activity indicator. Genuine stall (no indicator + no file
 change) → `interrupt` (Esc) once → `diagnose` → STOP and escalate; switching
