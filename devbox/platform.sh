@@ -60,7 +60,7 @@ hermes_wsl_preflight() {
   local repo_dir="$1" persist="${2:-}" rc
   if hermes_on_windows_drive "$repo_dir"; then
     echo "[wsl] WARNING: the repo is on the Windows filesystem ($repo_dir). That is slow and breaks file"
-    echo "[wsl]   permissions; clone it into your Linux home instead: git clone <repo-url> ~/hermes-setup"
+    echo "[wsl]   permissions; clone it into your Linux home instead: git clone <repo-url> ~/sora"
   fi
   if ! hermes_has_user_systemd; then
     echo "[wsl] systemd is not running in this distro, so systemd user units are skipped and a gateway"

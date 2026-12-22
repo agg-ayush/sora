@@ -12,6 +12,13 @@ display:
   sections:
     thinking: hidden
     tools: expanded
+stt:
+  provider: gemini
+  providers:
+    gemini:
+      type: command
+      command: PYTHONPATH=/home/ubuntu/.hermes/hermes-agent /home/ubuntu/.hermes/hermes-agent/venv/bin/python /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}
+      model: gemini-3.5-transcribe
 # sora is the Telegram host: it owns the bot token and home channel (ids come from ~/.hermes/.env).
 platforms:
   telegram:

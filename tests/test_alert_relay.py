@@ -3,8 +3,10 @@
 import contextlib
 import importlib.util
 import io
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -94,6 +96,42 @@ class WatchdogRelayTests(unittest.TestCase):
         problems = []
         self.watchdog.check_gateway(problems)
         self.assertEqual(problems, ["could not find the Gateway Service status block in `hermes status` output"])
+
+    def test_missing_repo_reports_configuration_problem_instead_of_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / "watchdog.json"
+            config.write_text(json.dumps({"expect": ["job"], "telegram": False}))
+            alerts = []
+
+            def capture(problems, channel, notify):
+                alerts.append((problems, channel, notify))
+
+            with (
+                mock.patch.object(self.watchdog, "CONFIG", config),
+                mock.patch.object(self.watchdog, "check_gateway"),
+                mock.patch.object(self.watchdog, "check_platforms"),
+                mock.patch.object(self.watchdog, "check_jobs"),
+                mock.patch.object(self.watchdog, "alert", side_effect=capture),
+            ):
+                self.assertEqual(self.watchdog.main(), 1)
+
+        self.assertEqual(len(alerts), 1)
+        message = alerts[0][0][0]
+        self.assertIn("script drift", message)
+        self.assertIn("repo", message)
+        self.assertNotIn("hermes-setup", message)
+
+    def test_malformed_repo_reports_configuration_problem_without_traceback(self):
+        for repo in ({"path": "/home/ubuntu/sora"}, "  \t"):
+            with self.subTest(repo=repo):
+                problems = []
+                try:
+                    self.watchdog.check_script_drift(problems, repo)
+                except (TypeError, ValueError, OSError, RuntimeError) as exc:
+                    self.fail(f"malformed repo raised {type(exc).__name__}: {exc}")
+                self.assertEqual(len(problems), 1)
+                self.assertIn("repo", problems[0])
+                self.assertIn("non-blank string", problems[0])
 
     @mock.patch("subprocess.run")
     def test_cron_list_uses_launcher(self, run):

@@ -236,8 +236,12 @@ services, auth, money, irreversible).
    `--tier` is the handoff's `design:` value (legacy `needs-design` maps as in Inputs).
    Add `--design-path <abs path>` only when T1 handed in an accepted design. Stacked
    branches: use the previous stack branch as `<base_branch>`.
-9. **Context pack.** Append a `## Context pack` section to `task.md` listing, with absolute paths:
-   - System guide `~/hermes-setup/repo-guides/<repo>.md` (harness repo) when it exists, with
+9. **Context pack.** Resolve the setup checkout from the canonical plugin link and use the resulting absolute path for repo guides and process metrics:
+   ```bash
+   SETUP_REPO="$(python3 -c 'from pathlib import Path; print(Path("~/.hermes/plugins/claude-orchestrate").expanduser().resolve(strict=True).parent)')" || exit 1
+   ```
+   Append a `## Context pack` section to `task.md` listing, with absolute paths:
+   - System guide `$SETUP_REPO/repo-guides/<repo>.md` (harness repo) when it exists, with
      its `verified-at` commit. Flag it `stale` when that commit is not `BASE`: sessions
      re-verify the entries they rely on.
    - Knowledge graph `<workdir>/.graphify/graph.json` when `<workdir>/.graphify/` exists
@@ -645,9 +649,12 @@ conformance and quality verdicts, rounds used, parked findings, any fallback.
 events to `<card-dir>/metrics.jsonl` for every session it starts; the `end` event of a code
 review carries finding counts by escape label. You append what the plugin cannot see:
 the `amendment` events (Phase 2), `gates` start and end (3.2), and the merge end (Phase 5),
-all with `card_state.py metric`. After about 10 pilot cards, summarize with `python3
-~/hermes-setup/scripts/process_metrics.py` (harness repo; `--json` for data): rounds per
-card, minutes per stage, amendments and escapes by label against the audit baseline.
+all with `card_state.py metric`. After about 10 pilot cards, re-resolve the setup checkout in the current shell and summarize:
+   ```bash
+   SETUP_REPO="$(python3 -c 'from pathlib import Path; print(Path("~/.hermes/plugins/claude-orchestrate").expanduser().resolve(strict=True).parent)')" || exit 1
+   python3 "$SETUP_REPO/scripts/process_metrics.py" --json
+   ```
+This reports rounds per card, minutes per stage, amendments and escapes by label against the audit baseline.
 
 ### Legacy cards (no `process.json`)
 A card that was already running when process v2 shipped has no `process.json` and stays

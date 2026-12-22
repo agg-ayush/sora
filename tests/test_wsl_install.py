@@ -517,8 +517,9 @@ class HostProfileStepTest(_SandboxCase):
                 self.assertIn("alerts via Telegram", r.stdout)
                 upgraded = json.loads(self.installed_watchdog(sb).read_text())
                 self.assertEqual(upgraded["expect"].count("auto-complete-merged"), 1)
-                self.assertEqual({k: v for k, v in upgraded.items() if k != "expect"},
-                                 {k: v for k, v in cfg.items() if k != "expect"})
+                expected = {k: v for k, v in cfg.items() if k != "expect"}
+                expected["repo"] = str(_ROOT)
+                self.assertEqual({k: v for k, v in upgraded.items() if k != "expect"}, expected)
 
     def test_wsl_quiet_for_local_watchdog(self):
         for cfg in ({"expect": [], "telegram": False}, {"expect": [], "channel": None, "telegram": False}):
@@ -1000,12 +1001,29 @@ class BootstrapTest(_SandboxCase):
         launch_text = launch_reference.read_text()
         self.assertIn("hermes chat -s", launch_text)
         self.assertIsNone(forbidden.search(launch_text))
+        legacy_linked = {
+            "brainlift-writer",
+            "cloudwatch-session-rca",
+            "software-development/acrobat-sign-api",
+            "software-development/adobe-sign-v6-prefill",
+            "software-development/learning-app-components",
+            "creative/architecture-diagramming",
+            "creative/product-ui-review",
+            "creative/launch-video",
+            "launch-video",
+            "devops/linux-box-setup",
+            "mlops/mlops-toolkit",
+            "autonomous-ai-agents/claude-code",
+            "productivity/gog-cli",
+        }
         for _ in range(2):
             for skills_root in (hermes / "skills", sb.home / ".claude" / "skills"):
                 for path in skills_root.rglob("*"):
                     if path.is_symlink():
                         self.assertIsNone(forbidden.search(str(path.relative_to(skills_root))), path)
                         if path.is_dir():
+                            if path.relative_to(skills_root).as_posix() in legacy_linked:
+                                continue
                             for source in path.rglob("*"):
                                 if source.is_file() and source.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json"}:
                                     self.assertIsNone(forbidden.search(source.read_text(errors="replace")), source)
@@ -1674,7 +1692,147 @@ class BootstrapTest(_SandboxCase):
         self.assertIn("not root", r.stderr)
 
 
+class SkillCutoverTest(_SandboxCase):
+    def scratch_setup_repo(self, sb, missing_launch_video=True):
+        repo = sb.tmp / "repo"
+        (repo / "devbox").mkdir(parents=True)
+        (repo / "scripts").mkdir()
+        (repo / "skills").mkdir()
+        shutil.copy2(_SETUP, repo / "devbox" / "setup-hermes.sh")
+        (repo / "devbox" / "platform.sh").symlink_to(_PLATFORM)
+        (repo / "scripts" / "claude-fireworks-config.sh").symlink_to(
+            _ROOT / "scripts" / "claude-fireworks-config.sh"
+        )
+        (repo / "skills" / "claude").symlink_to(_ROOT / "skills" / "claude", target_is_directory=True)
+        (repo / "skills" / "brainlift-writer").symlink_to(
+            _ROOT / "skills" / "brainlift-writer", target_is_directory=True
+        )
+        shared = repo / "skills" / "shared"
+        shared.mkdir()
+        for source in (_ROOT / "skills" / "shared").iterdir():
+            (shared / source.name).symlink_to(source, target_is_directory=source.is_dir())
+        creative = shared / "creative"
+        creative.unlink()
+        creative.mkdir()
+        for source in (_ROOT / "skills" / "shared" / "creative").iterdir():
+            if source.name != "launch-video" or not missing_launch_video:
+                (creative / source.name).symlink_to(source, target_is_directory=source.is_dir())
+        return repo
+
+    def test_missing_required_source_fails_then_restoration_retries(self):
+        cases = (
+            ("CLAUDE_SKILLS_ONLY", "skills/shared/creative/launch-video", ".claude/skills/launch-video"),
+            ("HERMES_SKILLS_ONLY", "skills/shared/creative/launch-video", ".hermes/skills/creative/launch-video"),
+            ("HERMES_SKILLS_ONLY", "skills/brainlift-writer", ".hermes/skills/brainlift-writer"),
+        )
+        for mode, source_rel, dest_rel in cases:
+            with self.subTest(mode=mode, source=source_rel):
+                sb = self.sandbox()
+                repo = self.scratch_setup_repo(
+                    sb, missing_launch_video=source_rel == "skills/shared/creative/launch-video"
+                )
+                source = repo / source_rel
+                canonical_source = _ROOT / source_rel
+                if source.is_symlink():
+                    source.unlink()
+                dest = sb.home / dest_rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                old_source = sb.tmp / "old-checkout" / source.name
+                dest.symlink_to(old_source, target_is_directory=True)
+                public = sb.tmp / "public_skills"
+                (public / "brainlift").mkdir(parents=True)
+                (public / "brainlift" / "SKILL.md").write_text("---\nname: brainlift\n---\n")
+
+                command = f'{mode}=true bash "{repo / "devbox" / "setup-hermes.sh"}"'
+                failed = sb.run(command, {"PUBLIC_SKILLS": str(public)})
+                self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+                self.assertIn("required canonical skill source", failed.stdout + failed.stderr)
+                self.assertTrue(dest.is_symlink())
+                self.assertEqual(dest.readlink(), old_source)
+
+                source.symlink_to(canonical_source, target_is_directory=True)
+                retried = sb.run(command, {"PUBLIC_SKILLS": str(public)})
+                self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+                self.assertTrue(dest.is_symlink())
+                self.assertEqual(dest.readlink(), source)
+
+    def test_linux_box_setup_retains_retired_aws_correction(self):
+        text = (_ROOT / "skills" / "shared" / "devops" / "linux-box-setup" / "SKILL.md").read_text()
+        retired_commands = (
+            r"\bsaml2aws\b",
+            r"trilogy-aws-key",
+            r"aws-creds-refresh",
+            r"aws-keep-hot",
+            r"aws-token-refresh",
+            r"devpod\s+provider\s+add\s+aws",
+            r"devpod\s+up[^\n]*--provider\s+aws",
+            r"aws\s+sts\s+get-caller-identity",
+            r"AWS SAML creds expire",
+        )
+        for pattern in retired_commands:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(text, re.compile(pattern, re.I))
+        self.assertIn("Retired AWS access was revoked", text)
+        self.assertIn("no local refresh path", text)
+
+    def test_hermes_links_legacy_shared_skills_and_top_level_brainlift_writer(self):
+        sb = self.sandbox()
+        real = sb.home / ".hermes" / "skills" / "brainlift-writer"
+        real.mkdir(parents=True)
+        (real / "local-only.txt").write_text("keep me")
+
+        result = sb.run(f'HERMES_SKILLS_ONLY=true bash "{_SETUP}"')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        shared = (
+            "_root/cloudwatch-session-rca",
+            "software-development/acrobat-sign-api",
+            "software-development/adobe-sign-v6-prefill",
+            "software-development/learning-app-components",
+            "creative/architecture-diagramming",
+            "creative/product-ui-review",
+            "creative/launch-video",
+            "devops/linux-box-setup",
+            "mlops/mlops-toolkit",
+            "autonomous-ai-agents/claude-code",
+            "productivity/gog-cli",
+        )
+        for rel in shared:
+            with self.subTest(skill=rel):
+                dest_rel = rel.removeprefix("_root/")
+                dest = sb.home / ".hermes" / "skills" / dest_rel
+                self.assertTrue(dest.is_symlink(), dest)
+                self.assertEqual(dest.readlink(), _ROOT / "skills" / "shared" / rel)
+
+        top = sb.home / ".hermes" / "skills" / "brainlift-writer"
+        self.assertTrue(top.is_symlink())
+        self.assertEqual(top.readlink(), _ROOT / "skills" / "brainlift-writer")
+        backups = list((sb.home / ".hermes" / "cache").glob("brainlift-writer-*/local-only.txt"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "keep me")
+
+    def test_claude_links_launch_video_from_canonical_shared_skill(self):
+        sb = self.sandbox()
+        public = sb.tmp / "public_skills"
+        (public / "brainlift").mkdir(parents=True)
+        (public / "brainlift" / "SKILL.md").write_text("---\nname: brainlift\n---\n")
+
+        result = sb.run(f'CLAUDE_SKILLS_ONLY=true bash "{_SETUP}"', {"PUBLIC_SKILLS": str(public)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        dest = sb.home / ".claude" / "skills" / "launch-video"
+        self.assertTrue(dest.is_symlink(), dest)
+        self.assertEqual(dest.readlink(), _ROOT / "skills" / "shared" / "creative" / "launch-video")
+
+
 class ScriptsTest(unittest.TestCase):
+    def test_common_scripts_include_gemini_stt(self):
+        setup = _SETUP.read_text()
+        block = re.search(r"COMMON_SCRIPTS=\(\n(.*?)\n\)", setup, re.DOTALL).group(1).split()
+        self.assertIn("stt-gemini.py", block)
+        script = _ROOT / "scripts" / "stt-gemini.py"
+        self.assertTrue(script.is_file())
+        compile(script.read_text(), str(script), "exec")
+
     def test_new_shell_scripts_parse(self):
         for p in (_PLATFORM, _BOOTSTRAP):
             r = subprocess.run(["bash", "-n", str(p)], capture_output=True, text=True)

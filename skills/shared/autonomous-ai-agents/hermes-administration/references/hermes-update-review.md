@@ -51,8 +51,9 @@ what this user runs — not a changelog dump and not a blind `hermes update`.
   `hermes status --full | grep -A4 'Gateway Service'` before touching code.
 - Diagnose with `journalctl --user -u hermes-watchdog.service --since <time> --no-pager`;
   the on-disk watchdog log can be stale and misleading.
-- The watchdog self-checks that `~/.hermes/scripts/*` matches
-  `~/hermes-setup/scripts/`. Any fix to an installed script
-  must be copied into that repo and committed on a non-main branch, or the
-  next run flags drift. Re-run the watchdog until it exits 0
+- The watchdog self-checks that `~/.hermes/scripts/*` matches the `scripts/`
+  directory under the `repo` configured in `~/.hermes/scripts/watchdog.json`.
+  Any fix to an installed script must be copied into that configured repo and
+  committed on a non-main branch, or the next run flags drift. Re-run the
+  watchdog until it exits 0
   (`watchdog: ok — gateway up, N cron job(s) healthy`).

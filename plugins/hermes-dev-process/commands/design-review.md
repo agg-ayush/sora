@@ -15,7 +15,7 @@ Arguments: "$ARGUMENTS"
 - `tier=<light|full>`, `modules=<ui,risk|none>` and `precheck=skip` override the design's `design-meta` header; the arguments win. Use them for legacy designs that have no header.
 - Defaults: `binding` is the card text only, `task-dir` is the directory of the design, `round` is 1. Any `guide=` argument is ignored: design reviewers do not get the system guide.
 - Missing `<design-path>`, or no tier from either the arguments or the header: stop and say which. Never ask a question beyond that; no human is present.
-- Design skill files: use `~/.hermes/skills/software-development/design/` when it exists. Otherwise use `${CLAUDE_PLUGIN_ROOT}/../../skills/shared/software-development/design/` when that variable is set and the directory exists, then `~/hermes-setup/skills/shared/software-development/design/`. Call the resolved directory `<design-skill>`.
+- Design skill files: use `~/.hermes/skills/software-development/design/` when it exists. Otherwise use `${CLAUDE_PLUGIN_ROOT}/../../skills/shared/software-development/design/` when that variable is set and the directory exists. Call the resolved directory `<design-skill>`.
 
 ## Rules
 

@@ -213,6 +213,7 @@ restore_skip:
   - {root: hermes, match: "scripts/process_metrics.py"}
   - {root: hermes, match: "scripts/red-gate-hook.py"}
   - {root: hermes, match: "scripts/setup-claude-k3.sh"}
+  - {root: hermes, match: "scripts/stt-gemini.py"}
   - {root: hermes, match: "scripts/claude-fireworks-config.sh"}
   - {root: hermes, match: "scripts/subagent-ledger-hook.py"}
   - {root: hermes, match: "scripts/watchdog.json.example"}

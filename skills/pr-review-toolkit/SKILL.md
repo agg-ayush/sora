@@ -59,7 +59,7 @@ Then `claude_orchestrate wait` and read the verdict file.
 | comment-analyzer | Comment accuracy | If comments/docs added |
 | pr-test-analyzer | Test coverage | If test files changed |
 | type-design-analyzer | Type design, invariants | If types added/modified |
-| state-transition-reviewer | State-transition adversarial paths (failure-then-retry, reset coverage, mid-flight config, dual-writer desync) | If the diff introduces stateful behavior — deployed from `hermes-setup/plugins/pr-review-toolkit/agents/`, not part of the stock plugin |
+| state-transition-reviewer | State-transition adversarial paths (failure-then-retry, reset coverage, mid-flight config, dual-writer desync) | If the diff introduces stateful behavior — deployed from `~/sora/plugins/pr-review-toolkit/agents/`, not part of the stock plugin |
 | code-simplifier | Polish and refine | After passing review |
 
 The stock plugin ships six agents (no state-transition-reviewer — that one is

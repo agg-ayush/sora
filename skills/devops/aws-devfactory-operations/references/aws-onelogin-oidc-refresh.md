@@ -10,8 +10,7 @@ metadata:
 # aws-onelogin-oidc-refresh — replaces saml2aws/Keycloak
 
 DevFactory is retiring DevConnect (Keycloak SAML) in favor of OneLogin OIDC. The
-replacement tool is `trilogy-aws-key.py` (tracked in
-`~/hermes-setup/scripts/trilogy-aws-key.py`, deployed per host to
+replacement tool is `trilogy-aws-key.py` (legacy private-repo provenance, deployed per host to
 `~/.hermes/scripts/trilogy-aws-key.py`). It uses the **same corporate password** as the old
 saml2aws login.
 
