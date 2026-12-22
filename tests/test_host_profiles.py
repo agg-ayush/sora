@@ -102,9 +102,8 @@ class HostProfileTest(unittest.TestCase):
             "providers": {
                 "gemini": {
                     "type": "command",
-                    "command": "python3 /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}",
+                    "command": "PYTHONPATH=/home/ubuntu/.hermes/hermes-agent /home/ubuntu/.hermes/hermes-agent/venv/bin/python /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}",
                     "model": "gemini-3.5-transcribe",
-                    "env_passthrough": ["GEMINI_API_KEY"],
                 },
             },
             "provider": "gemini",
@@ -128,7 +127,7 @@ class HostProfileTest(unittest.TestCase):
             ref = "reference" in p.parts
             text = p.read_text(errors="replace")
             if p == _HOSTS / "sora" / "config-overrides.yaml":
-                text = text.replace("python3 /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}", "")
+                text = text.replace("PYTHONPATH=/home/ubuntu/.hermes/hermes-agent /home/ubuntu/.hermes/hermes-agent/venv/bin/python /home/ubuntu/.hermes/scripts/stt-gemini.py {input_path} {model}", "")
             self.assertNotRegex(text, r"/home/ubuntu|/Users/ayush", str(p.relative_to(_ROOT)) + (" (reference)" if ref else ""))
 
     def test_env_template_has_names_only_and_covers_host_vars(self):
@@ -328,6 +327,10 @@ class HelperTest(unittest.TestCase):
                 ("missing", {}, "/repo"),
                 ("legacy", {"repo": str(Path.home() / "hermes-setup")}, "/repo"),
                 ("legacy-env", {"repo": "$HOME/hermes-setup"}, "/repo"),
+                ("legacy-trailing", {"repo": "$HOME/hermes-setup/"}, "/repo"),
+                ("legacy-tilde-trailing", {"repo": "~/hermes-setup/"}, "/repo"),
+                ("legacy-dot", {"repo": f"{Path.home()}/hermes-setup/."}, "/repo"),
+                ("empty", {"repo": ""}, "/repo"),
                 ("custom", {"repo": "/custom/repo"}, "/custom/repo"),
             )
             for name, repo_value, expected_repo in cases:

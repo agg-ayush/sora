@@ -1835,22 +1835,29 @@ def _check_guards(restorer):
     _lsof_check(held)
 
 
+def _is_legacy_setup_checkout(path: Path) -> bool:
+    try:
+        return path.resolve() == (Path.home() / "hermes-setup").resolve()
+    except (OSError, RuntimeError):
+        return False
+
+
 def _plugins_txt_names(profile):
     repo = os.environ.get("REPO_DIR")
-    if repo:
-        base = Path(repo)
+    repo_path = Path(os.path.expanduser(os.path.expandvars(repo))) if repo else None
+    here = Path(__file__).resolve().parent.parent
+    if repo_path is not None and not _is_legacy_setup_checkout(repo_path):
+        base = repo_path
+    elif (here / "hosts").is_dir() and not _is_legacy_setup_checkout(here):
+        base = here
     else:
-        here = Path(__file__).resolve().parent.parent
-        if (here / "hosts").is_dir():
-            base = here
-        else:
-            plugin = hermes_home() / "plugins" / "claude-orchestrate"
-            try:
-                base = plugin.resolve(strict=True).parent
-            except (OSError, RuntimeError):
-                return None
-            if base == Path.home() / "hermes-setup":
-                return None
+        plugin = hermes_home() / "plugins" / "claude-orchestrate"
+        try:
+            base = plugin.resolve(strict=True).parent
+        except (OSError, RuntimeError):
+            return None
+        if _is_legacy_setup_checkout(base):
+            return None
     path = base / "hosts" / profile / "plugins.txt"
     try:
         lines = path.read_text().splitlines()

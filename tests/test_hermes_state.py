@@ -1477,10 +1477,10 @@ class PluginDiscoveryTest(unittest.TestCase):
         self.sb = Sandbox(self)
         self.installed_script = self.sb.hermes / "scripts" / "hermes-state.py"
 
-    def discover(self):
+    def discover(self, repo="", script=None):
         with (
-            mock.patch.dict(os.environ, {"REPO_DIR": ""}),
-            mock.patch.object(self.sb.mod, "__file__", str(self.installed_script)),
+            mock.patch.dict(os.environ, {"REPO_DIR": repo}),
+            mock.patch.object(self.sb.mod, "__file__", str(script or self.installed_script)),
         ):
             return self.sb.mod._plugins_txt_names("wsl")
 
@@ -1498,6 +1498,18 @@ class PluginDiscoveryTest(unittest.TestCase):
         (self.sb.hermes / "plugins").mkdir()
         (self.sb.hermes / "plugins" / "claude-orchestrate").symlink_to(repo / "plugin")
         self.assertEqual(self.discover(), {"canonical-plugin"})
+
+    def test_legacy_repo_override_and_old_checkout_fall_through_to_discovery(self):
+        self.seed_legacy_checkout()
+        repo = self.sb.home / "sora"
+        (repo / "hosts" / "wsl").mkdir(parents=True)
+        (repo / "hosts" / "wsl" / "plugins.txt").write_text("canonical-plugin\n")
+        (repo / "plugin").mkdir()
+        (self.sb.hermes / "plugins").mkdir()
+        (self.sb.hermes / "plugins" / "claude-orchestrate").symlink_to(repo / "plugin")
+        legacy = self.sb.home / "hermes-setup"
+        self.assertEqual(self.discover(str(legacy)), {"canonical-plugin"})
+        self.assertEqual(self.discover("", legacy / "scripts" / "hermes-state.py"), {"canonical-plugin"})
 
     def test_missing_or_broken_plugin_link_returns_no_known_plugins(self):
         self.seed_legacy_checkout()

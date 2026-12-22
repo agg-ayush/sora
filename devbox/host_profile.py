@@ -278,10 +278,10 @@ def install_watchdog(src: Path, dest: Path, repo_dir: str) -> int:
     updated = dict(current, expect=expect)
     if managed.get("repo") == "__REPO_DIR__":
         current_repo = current.get("repo")
-        legacy_repo = str(Path.home() / "hermes-setup")
-        if "repo" not in current or (
+        legacy_repo = Path.home() / "hermes-setup"
+        if not current_repo or (
             isinstance(current_repo, str)
-            and os.path.expanduser(os.path.expandvars(current_repo)) == legacy_repo
+            and Path(os.path.expanduser(os.path.expandvars(current_repo))).resolve() == legacy_repo.resolve()
         ):
             updated["repo"] = repo_dir
     if updated != current:

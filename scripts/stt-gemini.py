@@ -2,7 +2,7 @@
 """Gemini STT command provider for Hermes (stt.providers.gemini type: command).
 
 Usage: stt-gemini.py <audio_path> [model]
-Reads GEMINI_API_KEY from the environment. Prints the transcript to stdout
+Reads GEMINI_API_KEY through Hermes's provider-secret resolver, or directly from the environment for standalone use. Prints the transcript to stdout
 (Hermes uses stdout when no {output_path} file is written).
 """
 import base64
@@ -26,13 +26,21 @@ PROMPT = (
 )
 
 
+def _api_key():
+    try:
+        from tools.tool_backend_helpers import resolve_provider_secret
+    except ImportError:
+        return os.environ.get("GEMINI_API_KEY", "")
+    return resolve_provider_secret("GEMINI_API_KEY", "gemini")
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("usage: stt-gemini.py <audio_path> [model]", file=sys.stderr)
         return 2
     path = sys.argv[1]
     model = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else DEFAULT_MODEL
-    key = os.environ.get("GEMINI_API_KEY", "")
+    key = _api_key()
     if not key:
         print("GEMINI_API_KEY is not set", file=sys.stderr)
         return 1

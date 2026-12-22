@@ -649,9 +649,12 @@ conformance and quality verdicts, rounds used, parked findings, any fallback.
 events to `<card-dir>/metrics.jsonl` for every session it starts; the `end` event of a code
 review carries finding counts by escape label. You append what the plugin cannot see:
 the `amendment` events (Phase 2), `gates` start and end (3.2), and the merge end (Phase 5),
-all with `card_state.py metric`. After about 10 pilot cards, summarize with `python3
-"$SETUP_REPO/scripts/process_metrics.py"` (harness repo; `--json` for data): rounds per
-card, minutes per stage, amendments and escapes by label against the audit baseline.
+all with `card_state.py metric`. After about 10 pilot cards, re-resolve the setup checkout in the current shell and summarize:
+   ```bash
+   SETUP_REPO="$(dirname "$(readlink -f "$HOME/.hermes/plugins/claude-orchestrate")")"
+   python3 "$SETUP_REPO/scripts/process_metrics.py" --json
+   ```
+This reports rounds per card, minutes per stage, amendments and escapes by label against the audit baseline.
 
 ### Legacy cards (no `process.json`)
 A card that was already running when process v2 shipped has no `process.json` and stays
