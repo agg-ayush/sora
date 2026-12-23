@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Heal exact safe prompts and reap proven-empty or completed inactive tier sessions.
+"""Heal exact safe tier prompts and reap proven-empty or completed inactive sessions.
 
+Empty-session deletion applies to every tmux session and the Hermes session
+store; prompt healing and completed-session cleanup remain restricted to
+tier-prefixed tmux sessions.
 Designed for a `no_agent` cron: prints only when it acts.
 """
 import json
@@ -60,7 +63,7 @@ def tmux_sessions():
     out = []
     for line in r.stdout.splitlines():
         name = line.split(":", 1)[0].strip()
-        if name and any(name.startswith(p) for p in PREFIXES):
+        if name:
             out.append(name)
     return out
 
@@ -219,9 +222,8 @@ def process_path_evidence(identity):
     return home, pins
 
 
-def task_linked(name, identity):
-    """Return True/False for known linkage, or None when evidence is unreadable."""
-    tasks = tasks_dir(identity)
+def task_linked_at(tasks, name):
+    """Return True/False for known linkage in *tasks*, or None when unreadable."""
     if tasks is None:
         return None
     try:
@@ -249,6 +251,11 @@ def task_linked(name, identity):
             if name in text:
                 return True
     return False
+
+
+def task_linked(name, identity):
+    """Return True/False for known linkage, or None when evidence is unreadable."""
+    return task_linked_at(tasks_dir(identity), name)
 
 
 def inactive(name):
@@ -303,6 +310,152 @@ def empty_session(name, p, identity):
     if task_linked(name, identity) is not False:
         return False
     return inactive(identity) and shell_only(identity)
+
+
+def stored_session_candidate(record, last_active, home, current_ids, now):
+    """Return whether a store row is provably empty, inactive and unowned."""
+    session_id = str(record.session_id or "")
+    if not session_id or session_id in current_ids:
+        return False
+    if record.title is not None or record.message_count != 0:
+        return False
+    if any(
+        getattr(record, field, None) != 0
+        for field in ("tool_call_count", "api_call_count", "input_tokens", "output_tokens")
+    ):
+        return False
+    if record.pinned or record.archived or record.hidden or record.parent_session_id:
+        return False
+    if record.session_key and record.ended_at is None:
+        return False
+    sources = {str(value or "").lower() for value in (record.source, record.created_source)}
+    if sources & {"kanban", "subagent"}:
+        return False
+
+    timestamps = (
+        record.started_at,
+        record.last_activity_at,
+        record.ended_at,
+        record.last_read_at,
+        last_active,
+    )
+    try:
+        activity = [float(value) for value in timestamps if value is not None]
+    except (TypeError, ValueError):
+        return False
+    if not activity or max(activity) <= 0 or max(activity) > now - EMPTY_IDLE_SECONDS:
+        return False
+    return task_linked_at(home / "tasks", session_id) is False
+
+
+def process_session_ids():
+    """Return session ids present in process environments, or None on uncertainty."""
+    result = sh("ps", "-eww", "-axo", "pid=,ppid=,command=")
+    if result.returncode != 0 or result.stderr.strip():
+        return None
+    session_ids = set()
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split(None, 2)
+        if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit():
+            return None
+        if len(fields) == 3:
+            session_ids.update(re.findall(r"(?:^|\s)HERMES_SESSION_ID=([^\s]+)", fields[2]))
+    return session_ids
+
+
+def stored_session_rows(store):
+    from persistence.conversation.sessions import SessionQuery, SessionWindow
+
+    return store.sessions.list_sessions(
+        SessionQuery(
+            include_children=True,
+            include_archived=True,
+            include_hidden=True,
+            include_subagents=True,
+        ),
+        SessionWindow(limit=None),
+    )
+
+
+def reap_stored_sessions(home=None, store=None, rows=None, holders_guard=None, after_remove=None):
+    """Delete only store rows that remain empty and unowned at the write fence."""
+    actions = []
+    home = Path(home or os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser().resolve()
+    owns_store = store is None
+    if owns_store:
+        if not (home / "state.db").is_file():
+            return actions
+        try:
+            from persistence_assembly import open_persistence, profile_scope
+
+            store = open_persistence(profile_scope(home=home), eager=True)
+            store.ready()
+        except Exception:
+            if store is not None:
+                store.close()
+            return actions
+
+    try:
+        if rows is None:
+            rows = stored_session_rows(store)
+        if holders_guard is None:
+            from hermes_cli.active_sessions import active_session_holders_guard
+
+            holders_guard = active_session_holders_guard
+        if after_remove is None:
+            from gateway.session_ingress_media import native_inputs_root
+            from session_retention import after_sessions_removed
+
+            after_remove = after_sessions_removed
+            media_root = str(native_inputs_root())
+        else:
+            media_root = str(home / "media")
+        current_ids = {
+            os.environ[key]
+            for key in ("HERMES_SESSION_ID", "HERMES_SESSION_CHAT_ID", "HERMES_CURRENT_SESSION_ID")
+            if os.environ.get(key)
+        }
+        now = time.time()
+        for entry in rows:
+            record = entry.session
+            session_id = str(record.session_id or "")
+            if not stored_session_candidate(record, entry.last_active, home, current_ids, now):
+                continue
+            try:
+                with holders_guard(session_id, registry_home=home) as holders:
+                    if holders:
+                        continue
+                    running = process_session_ids()
+                    if running is None or session_id in running:
+                        continue
+                    fresh = store.sessions.get(session_id)
+                    if fresh is None or not stored_session_candidate(
+                        fresh, None, home, current_ids, now
+                    ):
+                        continue
+                    removed = store.sessions.delete_if_empty(session_id, media_root=media_root)
+                if not removed:
+                    continue
+                actions.append(f"reaped empty inactive stored session {session_id}")
+                after_remove(
+                    store,
+                    store.scope.profile_dir,
+                    removed,
+                    reason="delete",
+                    primary=session_id,
+                    sessions_dir=home / "sessions",
+                )
+                store.routing.sweep_routing_entries_for_sessions(removed)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        if owns_store:
+            store.close()
+    return actions
 
 
 def read_kanban_task(board, task_id, env):
@@ -431,11 +584,12 @@ def completed_session(name, p, identity):
 def main():
     actions = []
     for name in tmux_sessions():
+        tier_session = name.startswith(PREFIXES)
         p = pane(name)
         if not p.strip():
             continue
 
-        healed = heal(name, p)
+        healed = heal(name, p) if tier_session else None
         if healed:
             actions.append(healed)
             continue
@@ -447,7 +601,7 @@ def main():
         if identity is None:
             continue
         empty = empty_session(name, p, identity)
-        completed = not empty and completed_session(name, p, identity)
+        completed = tier_session and not empty and completed_session(name, p, identity)
         if not empty and not completed:
             continue
 
@@ -466,6 +620,7 @@ def main():
             kind = "empty" if empty else "completed"
             actions.append(f"reaped {kind} inactive session {name}")
 
+    actions.extend(reap_stored_sessions())
     if actions:
         print(f"[orphan-reaper {time.strftime('%Y-%m-%d %H:%M')}] {len(actions)} action(s):")
         for action in actions:

@@ -5,7 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -317,6 +319,59 @@ class EmptySessionTest(ReaperHarness):
     def test_f4_prefix_named_survivor_is_never_killed(self):
         self.transition = "prefix"
         self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+
+class BasicSessionTest(ReaperHarness):
+    def setUp(self):
+        super().setUp()
+        self.name = "rox-patch-fix"
+
+    def test_deletes_proven_empty_inactive_shell_only_basic_session(self):
+        self.run_main()
+        self.assertEqual(self.killed, [self.name])
+        self.assertEqual(self.kill_attempts[-1][3], self.session_id)
+
+    def test_preserves_non_empty_basic_session(self):
+        self.pane = "(untitled) 1 msgs\n$ "
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_preserves_active_basic_session(self):
+        self.pane = "(untitled) 0 msgs\n❯"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_preserves_basic_session_with_child_process(self):
+        self.children = {410: [411]}
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_never_heals_basic_session_prompts(self):
+        for pane in (
+            "Compact this conversation? [y/N]\n❯",
+            "/rate-limit-options\n1. Stop and wait for limit to reset\n❯",
+            "redacted_thinking cannot be modified",
+        ):
+            with self.subTest(pane=pane):
+                self.pane = pane
+                self.killed.clear()
+                self.kill_attempts.clear()
+                self.calls.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [])
+                self.assertEqual(self.kill_attempts, [])
+                self.assertFalse(any(call[:3] == ("tmux", "send-keys", "-t") for call in self.calls))
+
+    def test_never_applies_completed_cleanup_to_basic_session(self):
+        self.pane = "Implementation complete\n$ "
+        with patch.object(reaper, "completed_session", return_value=True) as completed:
+            self.run_main()
+        completed.assert_not_called()
         self.assertEqual(self.killed, [])
         self.assertEqual(self.kill_attempts, [])
 
@@ -919,6 +974,150 @@ class StandardT2SessionTest(ReaperHarness):
         self.run_main()
         self.assert_preserved()
         self.assertEqual(self.kanban_calls(), [])
+
+
+class StoreBackedSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "hermes"
+        self.tasks = self.home / "tasks"
+        self.tasks.mkdir(parents=True)
+        self.session_id = "basic-empty"
+        self.record = self.make_record()
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+        self.deleted = []
+        self.cleaned = []
+        self.holders = {}
+        self.process_output = "1 0 init\n"
+        self.routing_sweeps = []
+        self.current_session_id = None
+
+        test = self
+
+        class FakeSessions:
+            def get(self, session_id):
+                return test.record if session_id == test.session_id else None
+
+            def delete_if_empty(self, session_id, *, media_root):
+                if session_id != test.session_id:
+                    return ()
+                test.deleted.append(session_id)
+                return (session_id,)
+
+        class FakeRouting:
+            def sweep_routing_entries_for_sessions(self, removed):
+                test.routing_sweeps.append(tuple(removed))
+
+        self.store = SimpleNamespace(
+            sessions=FakeSessions(),
+            routing=FakeRouting(),
+            scope=SimpleNamespace(profile_dir=self.home),
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make_record(self, **overrides):
+        values = {
+            "session_id": self.session_id,
+            "source": "cli",
+            "created_source": "cli",
+            "title": None,
+            "message_count": 0,
+            "tool_call_count": 0,
+            "api_call_count": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "started_at": _OLD,
+            "last_activity_at": None,
+            "ended_at": _OLD,
+            "last_read_at": None,
+            "session_key": None,
+            "parent_session_id": None,
+            "pinned": False,
+            "archived": False,
+            "hidden": False,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    @contextmanager
+    def holders_guard(self, session_id, *, registry_home):
+        yield self.holders.get(session_id, [])
+
+    def after_remove(self, *args, **kwargs):
+        self.cleaned.append((args, kwargs))
+
+    def fake_sh(self, *args, **kwargs):
+        if args == ("ps", "-eww", "-axo", "pid=,ppid=,command="):
+            return subprocess.CompletedProcess(args, 0, self.process_output, "")
+        return subprocess.CompletedProcess(args, 1, "", f"unexpected command: {args}")
+
+    def run_store(self):
+        environment = {"HERMES_HOME": str(self.home)}
+        if self.current_session_id is not None:
+            environment["HERMES_SESSION_ID"] = self.current_session_id
+        with patch.object(reaper, "sh", side_effect=self.fake_sh), \
+                patch.object(reaper.time, "time", return_value=_NOW), \
+                patch.dict(os.environ, environment, clear=True):
+            return reaper.reap_stored_sessions(
+                home=self.home,
+                store=self.store,
+                rows=[self.entry],
+                holders_guard=self.holders_guard,
+                after_remove=self.after_remove,
+            )
+
+    def assert_preserved(self):
+        self.assertEqual(self.run_store(), [])
+        self.assertEqual(self.deleted, [])
+
+    def test_deletes_proven_empty_inactive_store_backed_session(self):
+        self.assertEqual(
+            self.run_store(),
+            [f"reaped empty inactive stored session {self.session_id}"],
+        )
+        self.assertEqual(self.deleted, [self.session_id])
+        self.assertEqual(self.routing_sweeps, [(self.session_id,)])
+        self.assertEqual(len(self.cleaned), 1)
+
+    def test_preserves_titled_or_non_empty_store_backed_session(self):
+        for changes in ({"title": "named"}, {"message_count": 1}):
+            with self.subTest(changes=changes):
+                self.record = self.make_record(**changes)
+                self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+                self.assert_preserved()
+
+    def test_preserves_recently_active_store_backed_session(self):
+        self.record = self.make_record(last_activity_at=_NOW - 10)
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.last_activity_at)
+        self.assert_preserved()
+
+    def test_preserves_store_backed_session_with_running_owner_or_child(self):
+        self.process_output = (
+            "410 1 hermes HERMES_SESSION_ID=basic-empty\n"
+            "411 410 child HERMES_SESSION_ID=basic-empty\n"
+        )
+        self.assert_preserved()
+
+    def test_preserves_store_backed_session_with_active_lease(self):
+        self.holders[self.session_id] = [{"pid": 410}]
+        self.assert_preserved()
+
+    def test_preserves_current_store_backed_session(self):
+        self.current_session_id = self.session_id
+        self.assert_preserved()
+
+    def test_preserves_active_gateway_store_backed_session(self):
+        self.record = self.make_record(session_key="agent:main:slack:dm:channel", ended_at=None)
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+        self.assert_preserved()
+
+    def test_preserves_task_linked_store_backed_session(self):
+        linked = self.tasks / "task"
+        linked.mkdir()
+        (linked / "meta.json").write_text(json.dumps({"session_id": self.session_id}))
+        self.assert_preserved()
 
 
 class PromptApprovalTest(unittest.TestCase):
