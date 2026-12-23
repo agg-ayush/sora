@@ -111,8 +111,11 @@ def current_block(p, line_count):
     return "\n".join(lines[-line_count:])
 
 
-def send_safe_response(name, p, pattern, line_count, text):
-    identity = session_identity(name)
+def send_safe_response(name, p, pattern, line_count, text, identity=None):
+    if identity is None:
+        identity = session_identity(name)
+    elif session_identity(identity, is_identity=True) != identity:
+        return False
     if identity is None:
         return False
     fresh = pane(identity, is_identity=True)
@@ -128,21 +131,22 @@ def send_safe_response(name, p, pattern, line_count, text):
     return send_keys(identity, text, revalidate=pending_response, is_identity=True)
 
 
-def heal(name, p):
+def heal(name, p, identity=None):
     """Apply only exact safe actions in the current pane block."""
     if COMPACT_PROMPT_RE.fullmatch(current_block(p, 2)):
-        if send_safe_response(name, p, COMPACT_PROMPT_RE, 2, "y"):
+        if send_safe_response(name, p, COMPACT_PROMPT_RE, 2, "y", identity=identity):
             return f"auto-compacted {name} (context compaction prompt)"
         return None
 
     if REDACTED_RE.fullmatch(current_block(p, 1)):
-        r = sh("tmux", "kill-session", "-t", exact_target(name))
+        target = identity if identity is not None else exact_target(name)
+        r = sh("tmux", "kill-session", "-t", target)
         if r.returncode == 0:
             return f"killed {name} (redacted_thinking corruption — supervisor will respawn)"
         return None
 
     if RATE_LIMIT_PROMPT_RE.fullmatch(current_block(p, 3)):
-        if send_safe_response(name, p, RATE_LIMIT_PROMPT_RE, 3, "1"):
+        if send_safe_response(name, p, RATE_LIMIT_PROMPT_RE, 3, "1", identity=identity):
             return f"rate-limited {name} (auto-pressed option 1, will resume at reset)"
         return None
 
@@ -258,7 +262,7 @@ def task_linked_at(tasks, name):
         for path in metadata_files:
             try:
                 text = path.read_text(encoding="utf-8")
-                payload = json.loads(text)
+                payload = json.loads(text, object_pairs_hook=unique_json_object)
             except (OSError, ValueError):
                 return None
             if json_mentions(payload, name):
@@ -343,7 +347,7 @@ def empty_session(name, p, identity):
         return False
     if task_linked(name, identity) is not False:
         return False
-    return inactive(identity) and not attached(identity) and shell_only(identity)
+    return inactive(identity) and shell_only(identity)
 
 
 def stored_session_candidate(record, last_active, home, current_ids, now):
@@ -360,10 +364,10 @@ def stored_session_candidate(record, last_active, home, current_ids, now):
         return False
     if record.pinned or record.archived or record.hidden or record.parent_session_id:
         return False
-    if record.session_key or record.ended_at is None:
+    if record.session_key is not None or record.ended_at is None:
         return False
     sources = {str(value or "").lower() for value in (record.source, record.created_source)}
-    if sources & {"kanban", "subagent"}:
+    if sources & {"cron", "kanban", "subagent"}:
         return False
 
     timestamps = (
@@ -629,16 +633,16 @@ def main():
         if not p.strip():
             continue
 
-        healed = heal(name, p) if tier_session else None
+        if current_unknown or identity == current_identity:
+            continue
+        healed = heal(name, p, identity=identity) if tier_session else None
         if healed:
             actions.append(healed)
             continue
 
-        if is_active(p):
+        if is_active(p) or attached(identity):
             continue
 
-        if current_unknown or identity == current_identity:
-            continue
         empty = empty_session(name, p, identity)
         completed = tier_session and not empty and completed_session(name, p, identity)
         if not empty and not completed:
@@ -647,7 +651,7 @@ def main():
         if session_identity(identity, is_identity=True) != identity:
             continue
         final_pane = pane(identity, is_identity=True)
-        if final_pane != p or is_active(final_pane):
+        if final_pane != p or is_active(final_pane) or attached(identity):
             continue
         if empty:
             if not empty_session(name, final_pane, identity):

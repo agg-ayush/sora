@@ -244,6 +244,16 @@ class EmptySessionTest(ReaperHarness):
         self.run_main()
         self.assertEqual(self.killed, [])
 
+    def test_preserves_duplicate_key_task_linkage(self):
+        linked = self.tasks / "other-task"
+        linked.mkdir()
+        (linked / "meta.json").write_text(
+            f'{{"tmux":"{self.name}","tmux":"unrelated"}}',
+            encoding="utf-8",
+        )
+        self.run_main()
+        self.assertEqual(self.killed, [])
+
     def test_f12_preserves_exact_and_prefixed_task_directories_without_metadata(self):
         for directory in (self.name, f"{self.name}-follow-up"):
             with self.subTest(directory=directory):
@@ -500,6 +510,17 @@ class CompletedSessionTest(ReaperHarness):
         self.assertEqual(self.kill_attempts[-1][3], self.session_id)
         expected = ("hermes", "kanban", "--board", self.board, "show", self.task_id, "--json")
         self.assertEqual(self.kanban_calls(), [expected, expected])
+
+    def test_preserves_attached_completed_session(self):
+        self.attached = 1
+        self.run_main()
+        self.assert_preserved()
+
+    def test_never_heals_current_tmux_session(self):
+        self.current_tmux_pane = "%1"
+        self.pane = "redacted_thinking cannot be modified"
+        self.run_main()
+        self.assert_preserved()
 
     def test_fix1_f1_kanban_reads_use_target_home_with_conflicting_states(self):
         self.hermes_home = Path(self.tmp.name) / "reaper-home"
@@ -1166,6 +1187,18 @@ class StoreBackedSessionTest(unittest.TestCase):
         self.record = self.make_record(session_key="agent:main:slack:dm:channel", ended_at=_OLD)
         self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
         self.assert_preserved()
+
+    def test_preserves_empty_string_gateway_key(self):
+        self.record = self.make_record(session_key="")
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+        self.assert_preserved()
+
+    def test_preserves_cron_linked_store_backed_session(self):
+        for field in ("source", "created_source"):
+            with self.subTest(field=field):
+                self.record = self.make_record(**{field: "cron"})
+                self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+                self.assert_preserved()
 
     def test_preserves_routed_store_backed_session(self):
         self.routing_entry = {"session_id": self.session_id}
