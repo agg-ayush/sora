@@ -106,7 +106,7 @@ class ClaudeRouteGuardTest(unittest.TestCase):
             return None
 
     def test_unsupported_fireworks_model_pins_are_refused_before_launch(self):
-        for model in ("opus", "claude-group/claude-opus-5-5", "gemini-group/gemini-4-argon"):
+        for model in ("opus", "claude-group/claude-opus-5-6", "gemini-group/gemini-4-argon"):
             with self.subTest(model=model):
                 res = self._start(model_provider="fireworks", model=model)
                 self.assertFalse(res.get("ok"), res)
