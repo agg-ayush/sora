@@ -57,41 +57,44 @@ def unique_json_object(pairs):
 
 
 def tmux_sessions():
-    r = sh("tmux", "ls")
+    r = sh("tmux", "list-sessions", "-F", "#{session_id}\t#{session_name}")
     if r.returncode != 0:
         return []
     out = []
     for line in r.stdout.splitlines():
-        name = line.split(":", 1)[0].strip()
-        if name:
-            out.append(name)
+        fields = line.split("\t")
+        if len(fields) != 2:
+            continue
+        identity, name = fields
+        if name and re.fullmatch(r"\$\d+", identity):
+            out.append((name, identity))
     return out
 
 
 def exact_target(name):
-    return name if name.startswith(("=", "$")) else f"={name}"
+    return f"={name}"
 
 
-def pane_target(name):
-    return f"{exact_target(name)}:"
+def pane_target(name, is_identity=False):
+    return f"{name if is_identity else exact_target(name)}:"
 
 
-def pane(name):
-    r = sh("tmux", "capture-pane", "-t", pane_target(name), "-p")
+def pane(name, is_identity=False):
+    r = sh("tmux", "capture-pane", "-t", pane_target(name, is_identity), "-p")
     return r.stdout if r.returncode == 0 else ""
 
 
-def session_identity(name):
-    r = sh("tmux", "display-message", "-p", "-t", pane_target(name), "#{session_id}")
+def session_identity(name, is_identity=False):
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(name, is_identity), "#{session_id}")
     identity = r.stdout.strip()
     if r.returncode != 0 or not re.fullmatch(r"\$\d+", identity):
         return None
     return identity
 
 
-def send_keys(name, text, enter=True, revalidate=None):
+def send_keys(name, text, enter=True, revalidate=None, is_identity=False):
     """Send literal text, then Enter only after exact pending-response validation."""
-    target = exact_target(name)
+    target = name if is_identity else exact_target(name)
     r = sh("tmux", "send-keys", "-t", target, "-l", text)
     if r.returncode != 0:
         return False
@@ -112,17 +115,17 @@ def send_safe_response(name, p, pattern, line_count, text):
     identity = session_identity(name)
     if identity is None:
         return False
-    fresh = pane(identity)
+    fresh = pane(identity, is_identity=True)
     if fresh != p or not pattern.fullmatch(current_block(fresh, line_count)):
         return False
 
     def pending_response():
-        if session_identity(identity) != identity:
+        if session_identity(identity, is_identity=True) != identity:
             return False
-        block = current_block(pane(identity), line_count)
+        block = current_block(pane(identity, is_identity=True), line_count)
         return block.endswith(f"❯{text}") and pattern.fullmatch(block[:-len(text)]) is not None
 
-    return send_keys(identity, text, revalidate=pending_response)
+    return send_keys(identity, text, revalidate=pending_response, is_identity=True)
 
 
 def heal(name, p):
@@ -185,7 +188,7 @@ def tasks_dir(identity):
 
 
 def process_path_evidence(identity):
-    r = sh("tmux", "display-message", "-p", "-t", pane_target(identity), "#{pane_pid}")
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(identity, is_identity=True), "#{pane_pid}")
     try:
         if r.returncode != 0 or len(r.stdout.splitlines()) != 1:
             return None
@@ -222,6 +225,16 @@ def process_path_evidence(identity):
     return home, pins
 
 
+def json_mentions(value, name):
+    if isinstance(value, str):
+        return name in value
+    if isinstance(value, dict):
+        return any(json_mentions(key, name) or json_mentions(item, name) for key, item in value.items())
+    if isinstance(value, list):
+        return any(json_mentions(item, name) for item in value)
+    return False
+
+
 def task_linked_at(tasks, name):
     """Return True/False for known linkage in *tasks*, or None when unreadable."""
     if tasks is None:
@@ -245,10 +258,10 @@ def task_linked_at(tasks, name):
         for path in metadata_files:
             try:
                 text = path.read_text(encoding="utf-8")
-                json.loads(text)
+                payload = json.loads(text)
             except (OSError, ValueError):
                 return None
-            if name in text:
+            if json_mentions(payload, name):
                 return True
     return False
 
@@ -259,7 +272,7 @@ def task_linked(name, identity):
 
 
 def inactive(name):
-    r = sh("tmux", "display-message", "-p", "-t", pane_target(name), "#{session_activity}")
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(name, is_identity=True), "#{session_activity}")
     if r.returncode != 0:
         return False
     try:
@@ -269,8 +282,29 @@ def inactive(name):
     return 0 <= activity <= time.time() - EMPTY_IDLE_SECONDS
 
 
+def attached(name):
+    r = sh("tmux", "display-message", "-p", "-t", name, "#{session_attached}")
+    try:
+        if r.returncode != 0:
+            return True
+        return int(r.stdout.strip()) != 0
+    except ValueError:
+        return True
+
+
+def current_tmux_session():
+    pane_id = os.environ.get("TMUX_PANE")
+    if not pane_id:
+        return None
+    r = sh("tmux", "display-message", "-p", "-t", pane_id, "#{session_id}")
+    identity = r.stdout.strip()
+    if r.returncode != 0 or not re.fullmatch(r"\$\d+", identity):
+        return None
+    return identity
+
+
 def shell_only(name):
-    r = sh("tmux", "list-panes", "-s", "-t", exact_target(name), "-F", "#{pane_pid}\t#{pane_current_command}")
+    r = sh("tmux", "list-panes", "-s", "-t", name, "-F", "#{pane_pid}\t#{pane_current_command}")
     if r.returncode != 0:
         return False
     lines = [line for line in r.stdout.splitlines() if line.strip()]
@@ -309,7 +343,7 @@ def empty_session(name, p, identity):
         return False
     if task_linked(name, identity) is not False:
         return False
-    return inactive(identity) and shell_only(identity)
+    return inactive(identity) and not attached(identity) and shell_only(identity)
 
 
 def stored_session_candidate(record, last_active, home, current_ids, now):
@@ -326,7 +360,7 @@ def stored_session_candidate(record, last_active, home, current_ids, now):
         return False
     if record.pinned or record.archived or record.hidden or record.parent_session_id:
         return False
-    if record.session_key and record.ended_at is None:
+    if record.session_key or record.ended_at is None:
         return False
     sources = {str(value or "").lower() for value in (record.source, record.created_source)}
     if sources & {"kanban", "subagent"}:
@@ -421,6 +455,8 @@ def reap_stored_sessions(home=None, store=None, rows=None, holders_guard=None, a
         for entry in rows:
             record = entry.session
             session_id = str(record.session_id or "")
+            if store.routing.routing_entry_for_session(session_id) is not None:
+                continue
             if not stored_session_candidate(record, entry.last_active, home, current_ids, now):
                 continue
             try:
@@ -429,6 +465,8 @@ def reap_stored_sessions(home=None, store=None, rows=None, holders_guard=None, a
                         continue
                     running = process_session_ids()
                     if running is None or session_id in running:
+                        continue
+                    if store.routing.routing_entry_for_session(session_id) is not None:
                         continue
                     fresh = store.sessions.get(session_id)
                     if fresh is None or not stored_session_candidate(
@@ -583,9 +621,11 @@ def completed_session(name, p, identity):
 
 def main():
     actions = []
-    for name in tmux_sessions():
+    current_identity = current_tmux_session()
+    current_unknown = bool(os.environ.get("TMUX_PANE")) and current_identity is None
+    for name, identity in tmux_sessions():
         tier_session = name.startswith(PREFIXES)
-        p = pane(name)
+        p = pane(identity, is_identity=True)
         if not p.strip():
             continue
 
@@ -597,17 +637,16 @@ def main():
         if is_active(p):
             continue
 
-        identity = session_identity(name)
-        if identity is None:
+        if current_unknown or identity == current_identity:
             continue
         empty = empty_session(name, p, identity)
         completed = tier_session and not empty and completed_session(name, p, identity)
         if not empty and not completed:
             continue
 
-        if session_identity(identity) != identity:
+        if session_identity(identity, is_identity=True) != identity:
             continue
-        final_pane = pane(identity)
+        final_pane = pane(identity, is_identity=True)
         if final_pane != p or is_active(final_pane):
             continue
         if empty:

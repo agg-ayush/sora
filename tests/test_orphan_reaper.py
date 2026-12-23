@@ -33,6 +33,7 @@ class ReaperHarness(unittest.TestCase):
         self.survivor = False
         self.pane = "(untitled)                 0 msgs\n$ "
         self.activity = _OLD
+        self.attached = 0
         self.panes = [(410, "bash")]
         self.current_panes = None
         self.children = {}
@@ -46,6 +47,7 @@ class ReaperHarness(unittest.TestCase):
         self.ps_style = "linux"
         self.process_rows = None
         self.transition = None
+        self.current_tmux_pane = None
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -70,8 +72,10 @@ class ReaperHarness(unittest.TestCase):
 
     def fake_sh(self, *args, **kwargs):
         self.calls.append(args)
-        if args == ("tmux", "ls"):
-            return subprocess.CompletedProcess(args, 0, f"{self.name}: 1 windows\n", "")
+        if args == ("tmux", "list-sessions", "-F", "#{session_id}\t#{session_name}"):
+            rc = 0 if self.session_exists else 1
+            out = f"{self.session_id}\t{self.name}\n" if rc == 0 else ""
+            return subprocess.CompletedProcess(args, rc, out, "no sessions" if rc else "")
         if args[:3] == ("tmux", "capture-pane", "-t"):
             return subprocess.CompletedProcess(args, 0, self.pane, "")
         if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{session_id}":
@@ -82,6 +86,10 @@ class ReaperHarness(unittest.TestCase):
             rc = 0 if self.session_exists and self.target_home is not None else 1
             out = f"HERMES_HOME={self.target_home}\n" if rc == 0 else ""
             return subprocess.CompletedProcess(args, rc, out, "unknown variable" if rc else "")
+        if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{session_attached}":
+            rc = 0 if self.session_exists else 1
+            out = f"{self.attached}\n" if rc == 0 else ""
+            return subprocess.CompletedProcess(args, rc, out, "missing" if rc else "")
         if args[:3] == ("tmux", "display-message", "-p") and args[-1] == "#{session_activity}":
             rc = 1 if self.activity_error or not self.session_exists else 0
             out = "" if rc else f"{self.activity}\n"
@@ -133,9 +141,12 @@ class ReaperHarness(unittest.TestCase):
         return subprocess.CompletedProcess(args, 1, "", f"unexpected command: {args}")
 
     def run_main(self):
+        environment = {"HERMES_HOME": str(self.hermes_home)}
+        if self.current_tmux_pane is not None:
+            environment["TMUX_PANE"] = self.current_tmux_pane
         with patch.object(reaper, "sh", side_effect=self.fake_sh), \
                 patch.object(reaper.time, "time", return_value=_NOW), \
-                patch.dict(os.environ, {"HERMES_HOME": str(self.hermes_home)}):
+                patch.dict(os.environ, environment, clear=True):
             reaper.main()
 
 
@@ -219,6 +230,14 @@ class EmptySessionTest(ReaperHarness):
         self.assertTrue(any(call[:2] == ("tmux", "list-panes") and "-s" in call for call in self.calls))
 
     def test_preserves_task_linked_session(self):
+        linked = self.tasks / "other-task"
+        linked.mkdir()
+        (linked / "meta.json").write_text(json.dumps({"tmux": self.name}))
+        self.run_main()
+        self.assertEqual(self.killed, [])
+
+    def test_preserves_unicode_task_linked_session(self):
+        self.name = "devé"
         linked = self.tasks / "other-task"
         linked.mkdir()
         (linked / "meta.json").write_text(json.dumps({"tmux": self.name}))
@@ -374,6 +393,32 @@ class BasicSessionTest(ReaperHarness):
         completed.assert_not_called()
         self.assertEqual(self.killed, [])
         self.assertEqual(self.kill_attempts, [])
+
+    def test_preserves_current_tmux_session(self):
+        self.current_tmux_pane = "%1"
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_preserves_attached_basic_session(self):
+        self.attached = 1
+        self.run_main()
+        self.assertEqual(self.killed, [])
+        self.assertEqual(self.kill_attempts, [])
+
+    def test_literal_special_session_names_are_exact_targets(self):
+        self.assertEqual(reaper.exact_target("$0"), "=$0")
+        self.assertEqual(reaper.exact_target("=foo"), "==foo")
+
+    def test_special_named_session_uses_enumerated_identity_for_deletion(self):
+        for name in ("$0", "=foo"):
+            with self.subTest(name=name):
+                self.name = name
+                self.killed.clear()
+                self.kill_attempts.clear()
+                self.run_main()
+                self.assertEqual(self.killed, [name])
+                self.assertEqual(self.kill_attempts[-1][3], self.session_id)
 
 
 class CompletedSessionTest(ReaperHarness):
@@ -991,6 +1036,7 @@ class StoreBackedSessionTest(unittest.TestCase):
         self.process_output = "1 0 init\n"
         self.routing_sweeps = []
         self.current_session_id = None
+        self.routing_entry = None
 
         test = self
 
@@ -1007,6 +1053,9 @@ class StoreBackedSessionTest(unittest.TestCase):
         class FakeRouting:
             def sweep_routing_entries_for_sessions(self, removed):
                 test.routing_sweeps.append(tuple(removed))
+
+            def routing_entry_for_session(self, session_id):
+                return test.routing_entry
 
         self.store = SimpleNamespace(
             sessions=FakeSessions(),
@@ -1113,6 +1162,20 @@ class StoreBackedSessionTest(unittest.TestCase):
         self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
         self.assert_preserved()
 
+    def test_preserves_ended_gateway_store_backed_session(self):
+        self.record = self.make_record(session_key="agent:main:slack:dm:channel", ended_at=_OLD)
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+        self.assert_preserved()
+
+    def test_preserves_routed_store_backed_session(self):
+        self.routing_entry = {"session_id": self.session_id}
+        self.assert_preserved()
+
+    def test_preserves_open_unkeyed_store_backed_session(self):
+        self.record = self.make_record(ended_at=None)
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+        self.assert_preserved()
+
     def test_preserves_task_linked_store_backed_session(self):
         linked = self.tasks / "task"
         linked.mkdir()
@@ -1128,7 +1191,7 @@ class PromptApprovalTest(unittest.TestCase):
         self.sleep.start()
         self.send = patch.object(reaper, "send_keys", side_effect=lambda name, text, **kwargs: self.sent.append(text) or True)
         self.send.start()
-        self.pane = patch.object(reaper, "pane", side_effect=lambda name: self.current_pane)
+        self.pane = patch.object(reaper, "pane", side_effect=lambda name, **kwargs: self.current_pane)
         self.pane.start()
         self.identity = patch.object(reaper, "session_identity", return_value="$41")
         self.identity.start()
