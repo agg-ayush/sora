@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Heal exact safe prompts and reap proven-empty or completed inactive tier sessions.
+"""Heal exact safe tier prompts and reap proven-empty or completed inactive sessions.
 
+Empty-session deletion applies to every tmux session and the Hermes session
+store; prompt healing and completed-session cleanup remain restricted to
+tier-prefixed tmux sessions.
 Designed for a `no_agent` cron: prints only when it acts.
 """
 import json
@@ -54,41 +57,44 @@ def unique_json_object(pairs):
 
 
 def tmux_sessions():
-    r = sh("tmux", "ls")
+    r = sh("tmux", "list-sessions", "-F", "#{session_id} #{session_name}")
     if r.returncode != 0:
         return []
     out = []
     for line in r.stdout.splitlines():
-        name = line.split(":", 1)[0].strip()
-        if name and any(name.startswith(p) for p in PREFIXES):
-            out.append(name)
+        fields = line.split(" ", 1)
+        if len(fields) != 2:
+            continue
+        identity, name = fields
+        if name and re.fullmatch(r"\$\d+", identity):
+            out.append((name, identity))
     return out
 
 
 def exact_target(name):
-    return name if name.startswith(("=", "$")) else f"={name}"
+    return f"={name}"
 
 
-def pane_target(name):
-    return f"{exact_target(name)}:"
+def pane_target(name, is_identity=False):
+    return f"{name if is_identity else exact_target(name)}:"
 
 
-def pane(name):
-    r = sh("tmux", "capture-pane", "-t", pane_target(name), "-p")
+def pane(name, is_identity=False):
+    r = sh("tmux", "capture-pane", "-t", pane_target(name, is_identity), "-p")
     return r.stdout if r.returncode == 0 else ""
 
 
-def session_identity(name):
-    r = sh("tmux", "display-message", "-p", "-t", pane_target(name), "#{session_id}")
+def session_identity(name, is_identity=False):
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(name, is_identity), "#{session_id}")
     identity = r.stdout.strip()
     if r.returncode != 0 or not re.fullmatch(r"\$\d+", identity):
         return None
     return identity
 
 
-def send_keys(name, text, enter=True, revalidate=None):
+def send_keys(name, text, enter=True, revalidate=None, is_identity=False):
     """Send literal text, then Enter only after exact pending-response validation."""
-    target = exact_target(name)
+    target = name if is_identity else exact_target(name)
     r = sh("tmux", "send-keys", "-t", target, "-l", text)
     if r.returncode != 0:
         return False
@@ -105,38 +111,42 @@ def current_block(p, line_count):
     return "\n".join(lines[-line_count:])
 
 
-def send_safe_response(name, p, pattern, line_count, text):
-    identity = session_identity(name)
+def send_safe_response(name, p, pattern, line_count, text, identity=None):
+    if identity is None:
+        identity = session_identity(name)
+    elif session_identity(identity, is_identity=True) != identity:
+        return False
     if identity is None:
         return False
-    fresh = pane(identity)
+    fresh = pane(identity, is_identity=True)
     if fresh != p or not pattern.fullmatch(current_block(fresh, line_count)):
         return False
 
     def pending_response():
-        if session_identity(identity) != identity:
+        if session_identity(identity, is_identity=True) != identity:
             return False
-        block = current_block(pane(identity), line_count)
+        block = current_block(pane(identity, is_identity=True), line_count)
         return block.endswith(f"❯{text}") and pattern.fullmatch(block[:-len(text)]) is not None
 
-    return send_keys(identity, text, revalidate=pending_response)
+    return send_keys(identity, text, revalidate=pending_response, is_identity=True)
 
 
-def heal(name, p):
+def heal(name, p, identity=None):
     """Apply only exact safe actions in the current pane block."""
     if COMPACT_PROMPT_RE.fullmatch(current_block(p, 2)):
-        if send_safe_response(name, p, COMPACT_PROMPT_RE, 2, "y"):
+        if send_safe_response(name, p, COMPACT_PROMPT_RE, 2, "y", identity=identity):
             return f"auto-compacted {name} (context compaction prompt)"
         return None
 
     if REDACTED_RE.fullmatch(current_block(p, 1)):
-        r = sh("tmux", "kill-session", "-t", exact_target(name))
+        target = identity if identity is not None else exact_target(name)
+        r = sh("tmux", "kill-session", "-t", target)
         if r.returncode == 0:
             return f"killed {name} (redacted_thinking corruption — supervisor will respawn)"
         return None
 
     if RATE_LIMIT_PROMPT_RE.fullmatch(current_block(p, 3)):
-        if send_safe_response(name, p, RATE_LIMIT_PROMPT_RE, 3, "1"):
+        if send_safe_response(name, p, RATE_LIMIT_PROMPT_RE, 3, "1", identity=identity):
             return f"rate-limited {name} (auto-pressed option 1, will resume at reset)"
         return None
 
@@ -182,7 +192,7 @@ def tasks_dir(identity):
 
 
 def process_path_evidence(identity):
-    r = sh("tmux", "display-message", "-p", "-t", pane_target(identity), "#{pane_pid}")
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(identity, is_identity=True), "#{pane_pid}")
     try:
         if r.returncode != 0 or len(r.stdout.splitlines()) != 1:
             return None
@@ -219,9 +229,18 @@ def process_path_evidence(identity):
     return home, pins
 
 
-def task_linked(name, identity):
-    """Return True/False for known linkage, or None when evidence is unreadable."""
-    tasks = tasks_dir(identity)
+def json_mentions(value, name):
+    if isinstance(value, str):
+        return name in value
+    if isinstance(value, dict):
+        return any(json_mentions(key, name) or json_mentions(item, name) for key, item in value.items())
+    if isinstance(value, list):
+        return any(json_mentions(item, name) for item in value)
+    return False
+
+
+def task_linked_at(tasks, name):
+    """Return True/False for known linkage in *tasks*, or None when unreadable."""
     if tasks is None:
         return None
     try:
@@ -243,16 +262,21 @@ def task_linked(name, identity):
         for path in metadata_files:
             try:
                 text = path.read_text(encoding="utf-8")
-                json.loads(text)
+                payload = json.loads(text, object_pairs_hook=unique_json_object)
             except (OSError, ValueError):
                 return None
-            if name in text:
+            if json_mentions(payload, name):
                 return True
     return False
 
 
+def task_linked(name, identity):
+    """Return True/False for known linkage, or None when evidence is unreadable."""
+    return task_linked_at(tasks_dir(identity), name)
+
+
 def inactive(name):
-    r = sh("tmux", "display-message", "-p", "-t", pane_target(name), "#{session_activity}")
+    r = sh("tmux", "display-message", "-p", "-t", pane_target(name, is_identity=True), "#{session_activity}")
     if r.returncode != 0:
         return False
     try:
@@ -262,14 +286,35 @@ def inactive(name):
     return 0 <= activity <= time.time() - EMPTY_IDLE_SECONDS
 
 
+def attached(name):
+    r = sh("tmux", "display-message", "-p", "-t", name, "#{session_attached}")
+    try:
+        if r.returncode != 0:
+            return True
+        return int(r.stdout.strip()) != 0
+    except ValueError:
+        return True
+
+
+def current_tmux_session():
+    pane_id = os.environ.get("TMUX_PANE")
+    if not pane_id:
+        return None
+    r = sh("tmux", "display-message", "-p", "-t", pane_id, "#{session_id}")
+    identity = r.stdout.strip()
+    if r.returncode != 0 or not re.fullmatch(r"\$\d+", identity):
+        return None
+    return identity
+
+
 def shell_only(name):
-    r = sh("tmux", "list-panes", "-s", "-t", exact_target(name), "-F", "#{pane_pid}\t#{pane_current_command}")
+    r = sh("tmux", "list-panes", "-s", "-t", name, "-F", "#{pane_pid} #{pane_current_command}")
     if r.returncode != 0:
         return False
     lines = [line for line in r.stdout.splitlines() if line.strip()]
     if len(lines) != 1:
         return False
-    fields = lines[0].split("\t")
+    fields = lines[0].split(" ", 1)
     if len(fields) != 2:
         return False
     try:
@@ -303,6 +348,156 @@ def empty_session(name, p, identity):
     if task_linked(name, identity) is not False:
         return False
     return inactive(identity) and shell_only(identity)
+
+
+def stored_session_candidate(record, last_active, home, current_ids, now):
+    """Return whether a store row is provably empty, inactive and unowned."""
+    session_id = str(record.session_id or "")
+    if not session_id or session_id in current_ids:
+        return False
+    if record.title is not None or record.message_count != 0:
+        return False
+    if any(
+        getattr(record, field, None) != 0
+        for field in ("tool_call_count", "api_call_count", "input_tokens", "output_tokens")
+    ):
+        return False
+    if record.pinned or record.archived or record.hidden or record.parent_session_id:
+        return False
+    if record.session_key is not None or record.ended_at is None:
+        return False
+    sources = {str(value or "").lower() for value in (record.source, record.created_source)}
+    if sources & {"cron", "kanban", "subagent"}:
+        return False
+
+    timestamps = (
+        record.started_at,
+        record.last_activity_at,
+        record.ended_at,
+        record.last_read_at,
+        last_active,
+    )
+    try:
+        activity = [float(value) for value in timestamps if value is not None]
+    except (TypeError, ValueError):
+        return False
+    if not activity or max(activity) <= 0 or max(activity) > now - EMPTY_IDLE_SECONDS:
+        return False
+    return task_linked_at(home / "tasks", session_id) is False
+
+
+def process_session_ids():
+    """Return session ids present in process environments, or None on uncertainty."""
+    result = sh("ps", "-eww", "-axo", "pid=,ppid=,command=")
+    if result.returncode != 0 or result.stderr.strip():
+        return None
+    session_ids = set()
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split(None, 2)
+        if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit():
+            return None
+        if len(fields) == 3:
+            session_ids.update(re.findall(r"(?:^|\s)HERMES_SESSION_ID=([^\s]+)", fields[2]))
+    return session_ids
+
+
+def stored_session_rows(store):
+    from persistence.conversation.sessions import SessionQuery, SessionWindow
+
+    return store.sessions.list_sessions(
+        SessionQuery(
+            include_children=True,
+            include_archived=True,
+            include_hidden=True,
+            include_subagents=True,
+        ),
+        SessionWindow(limit=None),
+    )
+
+
+def reap_stored_sessions(home=None, store=None, rows=None, holders_guard=None, after_remove=None):
+    """Delete only store rows that remain empty and unowned at the write fence."""
+    actions = []
+    home = Path(home or os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser().resolve()
+    owns_store = store is None
+    if owns_store:
+        if not (home / "state.db").is_file():
+            return actions
+        try:
+            from persistence_assembly import open_persistence, profile_scope
+
+            store = open_persistence(profile_scope(home=home), eager=True)
+            store.ready()
+        except Exception:
+            if store is not None:
+                store.close()
+            return actions
+
+    try:
+        if rows is None:
+            rows = stored_session_rows(store)
+        if holders_guard is None:
+            from hermes_cli.active_sessions import active_session_holders_guard
+
+            holders_guard = active_session_holders_guard
+        if after_remove is None:
+            from gateway.session_ingress_media import native_inputs_root
+            from session_retention import after_sessions_removed
+
+            after_remove = after_sessions_removed
+            media_root = str(native_inputs_root())
+        else:
+            media_root = str(home / "media")
+        current_ids = {
+            os.environ[key]
+            for key in ("HERMES_SESSION_ID", "HERMES_SESSION_CHAT_ID", "HERMES_CURRENT_SESSION_ID")
+            if os.environ.get(key)
+        }
+        now = time.time()
+        for entry in rows:
+            record = entry.session
+            session_id = str(record.session_id or "")
+            if store.routing.routing_entry_for_session(session_id) is not None:
+                continue
+            if not stored_session_candidate(record, entry.last_active, home, current_ids, now):
+                continue
+            try:
+                with holders_guard(session_id, registry_home=home) as holders:
+                    if holders:
+                        continue
+                    running = process_session_ids()
+                    if running is None or session_id in running:
+                        continue
+                    if store.routing.routing_entry_for_session(session_id) is not None:
+                        continue
+                    fresh = store.sessions.get(session_id)
+                    if fresh is None or not stored_session_candidate(
+                        fresh, None, home, current_ids, now
+                    ):
+                        continue
+                    removed = store.sessions.delete_if_empty(session_id, media_root=media_root)
+                if not removed:
+                    continue
+                actions.append(f"reaped empty inactive stored session {session_id}")
+                after_remove(
+                    store,
+                    store.scope.profile_dir,
+                    removed,
+                    reason="delete",
+                    primary=session_id,
+                    sessions_dir=home / "sessions",
+                )
+                store.routing.sweep_routing_entries_for_sessions(removed)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        if owns_store:
+            store.close()
+    return actions
 
 
 def read_kanban_task(board, task_id, env):
@@ -430,31 +625,33 @@ def completed_session(name, p, identity):
 
 def main():
     actions = []
-    for name in tmux_sessions():
-        p = pane(name)
+    current_identity = current_tmux_session()
+    current_unknown = bool(os.environ.get("TMUX_PANE")) and current_identity is None
+    for name, identity in tmux_sessions():
+        tier_session = name.startswith(PREFIXES)
+        p = pane(identity, is_identity=True)
         if not p.strip():
             continue
 
-        healed = heal(name, p)
+        if current_unknown or identity == current_identity:
+            continue
+        healed = heal(name, p, identity=identity) if tier_session else None
         if healed:
             actions.append(healed)
             continue
 
-        if is_active(p):
+        if is_active(p) or attached(identity):
             continue
 
-        identity = session_identity(name)
-        if identity is None:
-            continue
         empty = empty_session(name, p, identity)
-        completed = not empty and completed_session(name, p, identity)
+        completed = tier_session and not empty and completed_session(name, p, identity)
         if not empty and not completed:
             continue
 
-        if session_identity(identity) != identity:
+        if session_identity(identity, is_identity=True) != identity:
             continue
-        final_pane = pane(identity)
-        if final_pane != p or is_active(final_pane):
+        final_pane = pane(identity, is_identity=True)
+        if final_pane != p or is_active(final_pane) or attached(identity):
             continue
         if empty:
             if not empty_session(name, final_pane, identity):
@@ -466,6 +663,7 @@ def main():
             kind = "empty" if empty else "completed"
             actions.append(f"reaped {kind} inactive session {name}")
 
+    actions.extend(reap_stored_sessions())
     if actions:
         print(f"[orphan-reaper {time.strftime('%Y-%m-%d %H:%M')}] {len(actions)} action(s):")
         for action in actions:

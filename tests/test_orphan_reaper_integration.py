@@ -299,6 +299,15 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
             self.run_reaper()
             self.assert_session_preserved(name)
 
+    def test_c_locale_tmux_formats_remain_readable(self):
+        name = self.start_session("t_fffffffe")
+        identity = self.tmux(
+            "display-message", "-p", "-t", f"={name}:", "#{session_id}"
+        ).stdout.strip()
+        with patch.dict(os.environ, dict(self.env, LANG="C", LC_ALL="C"), clear=True):
+            self.assertIn((name, identity), reaper.tmux_sessions())
+            self.assertTrue(reaper.shell_only(identity))
+
     def test_fix3_f1_target_kanban_db_pin_overrides_done_hermes_home(self):
         task_id = self.create_task()
         target_db = self.root / "target-kanban" / "kanban.db"
