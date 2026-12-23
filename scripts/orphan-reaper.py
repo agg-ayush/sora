@@ -364,11 +364,18 @@ def stored_session_candidate(record, last_active, home, current_ids, now):
         return False
     if record.pinned or record.archived or record.hidden or record.parent_session_id:
         return False
-    if record.session_key is not None or record.ended_at is None:
+    if record.ended_at is None:
         return False
     sources = {str(value or "").lower() for value in (record.source, record.created_source)}
     if sources & {"cron", "kanban", "subagent"}:
         return False
+    session_key = record.session_key
+    if session_key is not None:
+        if sources - {"cli", "tui"} or not isinstance(session_key, str):
+            return False
+        local_key = re.fullmatch(r"agent:main:local:dm:([^:\s]+)", session_key)
+        if local_key is None or local_key.group(1) != session_id:
+            return False
 
     timestamps = (
         record.started_at,

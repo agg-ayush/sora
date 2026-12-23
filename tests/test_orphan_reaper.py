@@ -1151,6 +1151,54 @@ class StoreBackedSessionTest(unittest.TestCase):
         self.assertEqual(self.routing_sweeps, [(self.session_id,)])
         self.assertEqual(len(self.cleaned), 1)
 
+    def test_deletes_empty_inactive_basic_local_cli_tui_sessions(self):
+        for source, session_id in (
+            ("cli", "20261223_101112_abcdef"),
+            ("tui", "20261223_101113_def123"),
+        ):
+            with self.subTest(source=source):
+                self.session_id = session_id
+                self.record = self.make_record(
+                    source=source,
+                    created_source=source,
+                    session_key=f"agent:main:local:dm:{session_id}",
+                )
+                self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+                self.deleted.clear()
+                self.cleaned.clear()
+                self.routing_sweeps.clear()
+                self.assertEqual(
+                    self.run_store(),
+                    [f"reaped empty inactive stored session {session_id}"],
+                )
+                self.assertEqual(self.deleted, [session_id])
+                self.assertEqual(self.routing_sweeps, [(session_id,)])
+                self.assertEqual(len(self.cleaned), 1)
+
+    def test_preserves_automation_sources_with_basic_local_session_key(self):
+        for field in ("source", "created_source"):
+            for source in ("cron", "kanban", "subagent"):
+                with self.subTest(field=field, source=source):
+                    self.record = self.make_record(
+                        session_key=f"agent:main:local:dm:{self.session_id}",
+                        **{field: source},
+                    )
+                    self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+                    self.assert_preserved()
+
+    def test_preserves_malformed_or_mismatched_local_session_keys(self):
+        for session_key in (
+            "agent:main:local:dm:",
+            "agent:main:local:dm:another-session",
+            "agent:work:local:dm:basic-empty",
+            "agent:main:local:group:basic-empty",
+            "automation:agent:main:local:dm:basic-empty",
+        ):
+            with self.subTest(session_key=session_key):
+                self.record = self.make_record(session_key=session_key)
+                self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+                self.assert_preserved()
+
     def test_preserves_titled_or_non_empty_store_backed_session(self):
         for changes in ({"title": "named"}, {"message_count": 1}):
             with self.subTest(changes=changes):
