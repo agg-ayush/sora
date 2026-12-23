@@ -393,6 +393,72 @@ def stored_session_candidate(record, last_active, home, current_ids, now):
     return task_linked_at(home / "tasks", session_id) is False
 
 
+def stale_local_routing_entry(entry):
+    """Whether a parsed route is an inactive, unsuspended local-session leftover."""
+    return (
+        isinstance(entry, dict)
+        and entry.get("platform") == "local"
+        and entry.get("active_turn_token") is None
+        and entry.get("active_turn_started_at") is None
+        and entry.get("suspended") is False
+    )
+
+
+def delete_stale_local_session_if_empty(store, session_id, *, media_root):
+    """Atomically delete an empty session only while every route naming it is stale-local."""
+    # Compatibility boundary: the public delete_if_empty cannot accept a route predicate.
+    # Keep the private holder, SQL, and internal-helper imports in this one function; the
+    # eligibility and retirement sequence mirrors delete_session_if_empty in the installed store.
+    from persistence.sqlite.conversation._store.local import owned_lineage_ids
+    from persistence.sqlite.conversation._store.retirement import retire_sessions
+    from persistence.sqlite.conversation._store.sessions import (
+        _delete_unreferenced_system_prompts,
+        _guarded_ids,
+    )
+
+    holder = store.sessions._store.holder()
+
+    def _do(conn):
+        if _guarded_ids(holder, conn, [session_id]) or owned_lineage_ids(conn, session_id) != [session_id]:
+            return False
+        eligible = conn.execute(
+            """
+                SELECT 1 FROM sessions
+                WHERE id = ?
+                  AND title IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM messages WHERE messages.session_id = sessions.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sessions child
+                      WHERE child.parent_session_id = sessions.id
+                  )
+                """,
+            (session_id,),
+        ).fetchone()
+        if eligible is None:
+            return False
+        for row in conn.execute("SELECT entry_json FROM gateway_routing"):
+            try:
+                entry = json.loads(row["entry_json"] or "{}")
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if (
+                isinstance(entry, dict)
+                and entry.get("session_id") == session_id
+                and not stale_local_routing_entry(entry)
+            ):
+                return False
+        # BEGIN IMMEDIATE is already held: no route can change between the checks above and
+        # retire_sessions deleting every route that names this session.
+        retire_sessions(conn, [session_id], expiring=[session_id], media_root=media_root)
+        conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        _delete_unreferenced_system_prompts(conn)
+        return True
+
+    return (session_id,) if holder._execute_write(_do) else ()
+
+
 def process_session_ids():
     """Return session ids present in process environments, or None on uncertainty."""
     result = sh("ps", "-eww", "-axo", "pid=,ppid=,command=")
@@ -466,7 +532,8 @@ def reap_stored_sessions(home=None, store=None, rows=None, holders_guard=None, a
         for entry in rows:
             record = entry.session
             session_id = str(record.session_id or "")
-            if store.routing.routing_entry_for_session(session_id) is not None:
+            routing_entry = store.routing.routing_entry_for_session(session_id)
+            if routing_entry is not None and not stale_local_routing_entry(routing_entry):
                 continue
             if not stored_session_candidate(record, entry.last_active, home, current_ids, now):
                 continue
@@ -477,14 +544,17 @@ def reap_stored_sessions(home=None, store=None, rows=None, holders_guard=None, a
                     running = process_session_ids()
                     if running is None or session_id in running:
                         continue
-                    if store.routing.routing_entry_for_session(session_id) is not None:
+                    routing_entry = store.routing.routing_entry_for_session(session_id)
+                    if routing_entry is not None and not stale_local_routing_entry(routing_entry):
                         continue
                     fresh = store.sessions.get(session_id)
                     if fresh is None or not stored_session_candidate(
                         fresh, None, home, current_ids, now
                     ):
                         continue
-                    removed = store.sessions.delete_if_empty(session_id, media_root=media_root)
+                    removed = delete_stale_local_session_if_empty(
+                        store, session_id, media_root=media_root
+                    )
                 if not removed:
                     continue
                 actions.append(f"reaped empty inactive stored session {session_id}")

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -339,6 +340,201 @@ class OrphanReaperIntegrationTest(unittest.TestCase):
             self.env["HERMES_KANBAN_DB"] = original_db
         self.run_reaper()
         self.assert_session_preserved(name)
+
+
+class StoredSessionReaperIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        from persistence_assembly import open_persistence, profile_scope
+
+        self.tmp = tempfile.TemporaryDirectory(prefix="sora-stored-reaper-")
+        self.home = Path(self.tmp.name) / "hermes"
+        self.home.mkdir()
+        (self.home / "tasks").mkdir()
+        self.store = open_persistence(profile_scope(home=self.home), eager=True)
+        self.store.ready()
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    @contextmanager
+    def no_holders(self, session_id, *, registry_home):
+        yield []
+
+    def create_empty_local_session(self, session_id):
+        self.store.sessions.create_exclusive(session_id, source="tui")
+        old = time.time() - 3600
+        holder = self.store.sessions._store.holder()
+
+        def age_session(conn):
+            conn.execute(
+                "UPDATE sessions SET created_source='tui', session_key=?, started_at=?, ended_at=? WHERE id=?",
+                (f"agent:main:local:dm:{session_id}", old, old, session_id),
+            )
+
+        holder._execute_write(age_session)
+
+    def add_route(self, session_id, *, scope="", **overrides):
+        entry = {
+            "session_id": session_id,
+            "session_key": f"agent:main:local:dm:{session_id}",
+            "platform": "local",
+            "active_turn_token": None,
+            "active_turn_started_at": None,
+            "suspended": False,
+        }
+        entry.update(overrides)
+        self.store.routing.upsert_routing_entry(
+            entry["session_key"], json.dumps(entry), routing_scope=scope
+        )
+
+    def routes_for(self, session_id):
+        entries = []
+        for scope in ("", "secondary"):
+            for raw in self.store.routing.load_routing_entries(routing_scope=scope).values():
+                entry = json.loads(raw)
+                if entry.get("session_id") == session_id:
+                    entries.append(entry)
+        return entries
+
+    def run_reaper(self, session_id):
+        rows = [
+            entry for entry in reaper.stored_session_rows(self.store)
+            if entry.session.session_id == session_id
+        ]
+        self.assertEqual(len(rows), 1)
+        environment = os.environ.copy()
+        for key in ("HERMES_SESSION_ID", "HERMES_SESSION_CHAT_ID", "HERMES_CURRENT_SESSION_ID"):
+            environment.pop(key, None)
+        environment["HERMES_HOME"] = str(self.home)
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(reaper, "process_session_ids", return_value=set()):
+            return reaper.reap_stored_sessions(
+                home=self.home,
+                store=self.store,
+                rows=rows,
+                holders_guard=self.no_holders,
+                after_remove=lambda *args, **kwargs: None,
+            )
+
+    def test_stale_local_first_route_does_not_hide_unsafe_additional_routes(self):
+        for index, changes in enumerate((
+            {"active_turn_token": "active-token"},
+            {"suspended": True},
+            {"platform": "slack"},
+        )):
+            with self.subTest(changes=changes):
+                session_id = f"empty-{index}"
+                self.create_empty_local_session(session_id)
+                self.add_route(session_id)
+                self.add_route(session_id, scope="secondary", **changes)
+                self.assertEqual(
+                    self.store.routing.routing_entry_for_session(session_id)["platform"], "local"
+                )
+
+                self.assertEqual(self.run_reaper(session_id), [])
+                self.assertIsNotNone(self.store.sessions.get(session_id))
+                self.assertEqual(len(self.routes_for(session_id)), 2)
+
+    def test_deletes_empty_session_when_every_route_is_stale_local(self):
+        session_id = "empty-stale-local"
+        self.create_empty_local_session(session_id)
+        self.add_route(session_id)
+        self.add_route(session_id, scope="secondary")
+
+        self.assertEqual(
+            self.run_reaper(session_id),
+            [f"reaped empty inactive stored session {session_id}"],
+        )
+        self.assertIsNone(self.store.sessions.get(session_id))
+        self.assertEqual(self.routes_for(session_id), [])
+
+    def test_route_inserted_immediately_before_unrouted_delete_is_rechecked(self):
+        for index, changes in enumerate((
+            {"active_turn_token": "active-token"},
+            {"suspended": True},
+            {"platform": "slack"},
+        )):
+            with self.subTest(changes=changes):
+                session_id = f"no-route-race-{index}"
+                self.create_empty_local_session(session_id)
+                holder = self.store.sessions._store.holder()
+                original_write = holder._execute_write
+                mutated = False
+
+                def insert_before_write(
+                    fn, *args, _session_id=session_id, _changes=changes,
+                    _original_write=original_write, **kwargs,
+                ):
+                    nonlocal mutated
+                    if not mutated:
+                        mutated = True
+                        route = {
+                            "session_id": _session_id,
+                            "session_key": f"agent:main:local:dm:{_session_id}",
+                            "platform": "local",
+                            "active_turn_token": None,
+                            "active_turn_started_at": None,
+                            "suspended": False,
+                        }
+                        route.update(_changes)
+                        connection = sqlite3.connect(self.home / "state.db")
+                        try:
+                            connection.execute(
+                                "INSERT INTO gateway_routing(scope, session_key, entry_json, updated_at) "
+                                "VALUES('', ?, ?, ?)",
+                                (route["session_key"], json.dumps(route), time.time()),
+                            )
+                            connection.commit()
+                        finally:
+                            connection.close()
+                    return _original_write(fn, *args, **kwargs)
+
+                with patch.object(holder, "_execute_write", new=insert_before_write):
+                    self.assertEqual(self.run_reaper(session_id), [])
+                self.assertTrue(mutated)
+                self.assertIsNotNone(self.store.sessions.get(session_id))
+                self.assertEqual(len(self.routes_for(session_id)), 1)
+
+    def test_route_mutation_immediately_before_atomic_delete_is_rechecked(self):
+        for index, changes in enumerate((
+            {"active_turn_token": "active-token"},
+            {"suspended": True},
+            {"platform": "slack"},
+        )):
+            with self.subTest(changes=changes):
+                session_id = f"race-{index}"
+                self.create_empty_local_session(session_id)
+                self.add_route(session_id)
+                holder = self.store.sessions._store.holder()
+                original_write = holder._execute_write
+                mutated = False
+
+                def mutate_before_write(
+                    fn, *args, _session_id=session_id, _changes=changes,
+                    _original_write=original_write, **kwargs,
+                ):
+                    nonlocal mutated
+                    if not mutated:
+                        mutated = True
+                        route = self.routes_for(_session_id)[0]
+                        route.update(_changes)
+                        connection = sqlite3.connect(self.home / "state.db")
+                        try:
+                            connection.execute(
+                                "UPDATE gateway_routing SET entry_json=? WHERE scope='' AND session_key=?",
+                                (json.dumps(route), route["session_key"]),
+                            )
+                            connection.commit()
+                        finally:
+                            connection.close()
+                    return _original_write(fn, *args, **kwargs)
+
+                with patch.object(holder, "_execute_write", new=mutate_before_write):
+                    self.assertEqual(self.run_reaper(session_id), [])
+                self.assertTrue(mutated)
+                self.assertIsNotNone(self.store.sessions.get(session_id))
+                self.assertEqual(len(self.routes_for(session_id)), 1)
 
 
 if __name__ == "__main__":

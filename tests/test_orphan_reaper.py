@@ -1058,6 +1058,9 @@ class StoreBackedSessionTest(unittest.TestCase):
         self.routing_sweeps = []
         self.current_session_id = None
         self.routing_entry = None
+        self.routing_entry_sequence = None
+        self.additional_routing_entries = []
+        self.before_delete = None
 
         test = self
 
@@ -1068,7 +1071,13 @@ class StoreBackedSessionTest(unittest.TestCase):
             def delete_if_empty(self, session_id, *, media_root):
                 if session_id != test.session_id:
                     return ()
+                if test.before_delete is not None:
+                    before_delete = test.before_delete
+                    test.before_delete = None
+                    before_delete()
                 test.deleted.append(session_id)
+                test.routing_entry = None
+                test.additional_routing_entries = []
                 return (session_id,)
 
         class FakeRouting:
@@ -1076,6 +1085,8 @@ class StoreBackedSessionTest(unittest.TestCase):
                 test.routing_sweeps.append(tuple(removed))
 
             def routing_entry_for_session(self, session_id):
+                if test.routing_entry_sequence is not None:
+                    return test.routing_entry_sequence.pop(0)
                 return test.routing_entry
 
         self.store = SimpleNamespace(
@@ -1111,6 +1122,26 @@ class StoreBackedSessionTest(unittest.TestCase):
         values.update(overrides)
         return SimpleNamespace(**values)
 
+    def make_routing_entry(self, **overrides):
+        values = {
+            "session_id": self.session_id,
+            "session_key": f"agent:main:local:dm:{self.session_id}",
+            "platform": "local",
+            "active_turn_token": None,
+            "active_turn_started_at": None,
+            "suspended": False,
+        }
+        values.update(overrides)
+        return values
+
+    def use_basic_local_session(self):
+        self.record = self.make_record(
+            source="tui",
+            created_source="tui",
+            session_key=f"agent:main:local:dm:{self.session_id}",
+        )
+        self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+
     @contextmanager
     def holders_guard(self, session_id, *, registry_home):
         yield self.holders.get(session_id, [])
@@ -1123,12 +1154,28 @@ class StoreBackedSessionTest(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, self.process_output, "")
         return subprocess.CompletedProcess(args, 1, "", f"unexpected command: {args}")
 
+    def delete_stale_local(self, store, session_id, *, media_root):
+        if self.before_delete is not None:
+            before_delete = self.before_delete
+            self.before_delete = None
+            before_delete()
+        routes = [
+            entry for entry in [self.routing_entry, *self.additional_routing_entries]
+            if entry is not None
+        ]
+        if any(not reaper.stale_local_routing_entry(entry) for entry in routes):
+            return ()
+        return store.sessions.delete_if_empty(session_id, media_root=media_root)
+
     def run_store(self):
         environment = {"HERMES_HOME": str(self.home)}
         if self.current_session_id is not None:
             environment["HERMES_SESSION_ID"] = self.current_session_id
         with patch.object(reaper, "sh", side_effect=self.fake_sh), \
                 patch.object(reaper.time, "time", return_value=_NOW), \
+                patch.object(
+                    reaper, "delete_stale_local_session_if_empty", side_effect=self.delete_stale_local
+                ), \
                 patch.dict(os.environ, environment, clear=True):
             return reaper.reap_stored_sessions(
                 home=self.home,
@@ -1250,6 +1297,88 @@ class StoreBackedSessionTest(unittest.TestCase):
 
     def test_preserves_routed_store_backed_session(self):
         self.routing_entry = {"session_id": self.session_id}
+        self.assert_preserved()
+
+    def test_deletes_empty_basic_session_with_stale_local_routing_entry(self):
+        self.use_basic_local_session()
+        self.routing_entry = self.make_routing_entry()
+        self.assertEqual(
+            self.run_store(),
+            [f"reaped empty inactive stored session {self.session_id}"],
+        )
+        self.assertEqual(self.deleted, [self.session_id])
+        self.assertEqual(self.routing_sweeps, [(self.session_id,)])
+        self.assertEqual(len(self.cleaned), 1)
+
+    def test_preserves_active_or_suspended_local_routing_entries(self):
+        for changes in (
+            {"active_turn_token": "active-token"},
+            {"active_turn_started_at": _OLD},
+            {"suspended": True},
+        ):
+            with self.subTest(changes=changes):
+                self.use_basic_local_session()
+                self.routing_entry = self.make_routing_entry(**changes)
+                self.assert_preserved()
+
+    def test_preserves_non_local_routing_entries(self):
+        for platform in ("slack", "telegram"):
+            with self.subTest(platform=platform):
+                self.use_basic_local_session()
+                self.routing_entry = self.make_routing_entry(platform=platform)
+                self.assert_preserved()
+
+    def test_preserves_session_when_local_route_becomes_active_at_write_fence(self):
+        self.use_basic_local_session()
+        self.routing_entry_sequence = [
+            self.make_routing_entry(),
+            self.make_routing_entry(active_turn_token="active-token"),
+        ]
+        self.assert_preserved()
+        self.assertEqual(self.routing_entry_sequence, [])
+
+    def test_stale_local_first_route_does_not_hide_unsafe_additional_routes(self):
+        for changes in (
+            {"active_turn_token": "active-token"},
+            {"suspended": True},
+            {"platform": "slack"},
+        ):
+            with self.subTest(changes=changes):
+                self.use_basic_local_session()
+                self.routing_entry = self.make_routing_entry()
+                self.additional_routing_entries = [self.make_routing_entry(**changes)]
+                self.deleted.clear()
+                self.assert_preserved()
+
+    def test_preserves_route_that_becomes_unsafe_after_final_read(self):
+        self.use_basic_local_session()
+        self.routing_entry_sequence = [
+            self.make_routing_entry(),
+            self.make_routing_entry(),
+        ]
+        self.routing_entry = self.make_routing_entry()
+        self.before_delete = lambda: setattr(
+            self, "routing_entry", self.make_routing_entry(active_turn_token="active-token")
+        )
+        self.assert_preserved()
+
+    def test_stale_local_route_does_not_bypass_empty_or_current_fences(self):
+        for changes in ({"message_count": 1}, {"ended_at": None}):
+            with self.subTest(changes=changes):
+                self.use_basic_local_session()
+                self.record = self.make_record(
+                    source="tui",
+                    created_source="tui",
+                    session_key=f"agent:main:local:dm:{self.session_id}",
+                    **changes,
+                )
+                self.entry = SimpleNamespace(session=self.record, last_active=self.record.started_at)
+                self.routing_entry = self.make_routing_entry()
+                self.assert_preserved()
+
+        self.use_basic_local_session()
+        self.current_session_id = self.session_id
+        self.routing_entry = self.make_routing_entry()
         self.assert_preserved()
 
     def test_preserves_open_unkeyed_store_backed_session(self):
