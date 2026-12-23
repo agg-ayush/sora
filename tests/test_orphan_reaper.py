@@ -72,9 +72,9 @@ class ReaperHarness(unittest.TestCase):
 
     def fake_sh(self, *args, **kwargs):
         self.calls.append(args)
-        if args == ("tmux", "list-sessions", "-F", "#{session_id}\t#{session_name}"):
+        if args == ("tmux", "list-sessions", "-F", "#{session_id} #{session_name}"):
             rc = 0 if self.session_exists else 1
-            out = f"{self.session_id}\t{self.name}\n" if rc == 0 else ""
+            out = f"{self.session_id} {self.name}\n" if rc == 0 else ""
             return subprocess.CompletedProcess(args, rc, out, "no sessions" if rc else "")
         if args[:3] == ("tmux", "capture-pane", "-t"):
             return subprocess.CompletedProcess(args, 0, self.pane, "")
@@ -98,7 +98,7 @@ class ReaperHarness(unittest.TestCase):
         if args[:2] == ("tmux", "list-panes"):
             rc = 1 if self.panes_error else 0
             panes = self.panes if "-s" in args else (self.current_panes or self.panes)
-            out = "" if rc else "".join(f"{pid}\t{command}\n" for pid, command in panes)
+            out = "" if rc else "".join(f"{pid} {command}\n" for pid, command in panes)
             self.after_validation("panes")
             return subprocess.CompletedProcess(args, rc, out, "unreadable" if rc else "")
         if args[:2] == ("ps", "--ppid"):

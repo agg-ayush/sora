@@ -57,12 +57,12 @@ def unique_json_object(pairs):
 
 
 def tmux_sessions():
-    r = sh("tmux", "list-sessions", "-F", "#{session_id}\t#{session_name}")
+    r = sh("tmux", "list-sessions", "-F", "#{session_id} #{session_name}")
     if r.returncode != 0:
         return []
     out = []
     for line in r.stdout.splitlines():
-        fields = line.split("\t")
+        fields = line.split(" ", 1)
         if len(fields) != 2:
             continue
         identity, name = fields
@@ -308,13 +308,13 @@ def current_tmux_session():
 
 
 def shell_only(name):
-    r = sh("tmux", "list-panes", "-s", "-t", name, "-F", "#{pane_pid}\t#{pane_current_command}")
+    r = sh("tmux", "list-panes", "-s", "-t", name, "-F", "#{pane_pid} #{pane_current_command}")
     if r.returncode != 0:
         return False
     lines = [line for line in r.stdout.splitlines() if line.strip()]
     if len(lines) != 1:
         return False
-    fields = lines[0].split("\t")
+    fields = lines[0].split(" ", 1)
     if len(fields) != 2:
         return False
     try:
